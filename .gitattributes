@@ -1,0 +1,13 @@
+# Normalise line endings to LF in the repo (clean and cross-platform).
+* text=auto eol=lf
+
+# Binary assets: never touch their bytes.
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.ico  binary
+*.webp binary
+*.ttf  binary
+*.otf  binary
+*.rgba binary
+*.bin  binary

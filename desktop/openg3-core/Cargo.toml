@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "openg3-core"
+version.workspace = true
+edition = "2021"
+license = "AGPL-3.0-or-later"
+repository.workspace = true
+description = "OpenG3 Core — the engine shared by both apps: ADB and USB, device status, the Studio, the shared interface, the Windows video backends, updates."
+
+[dependencies]
+# The engine (adb / device / proc / studio / ts / h264 / capture) is std-only
+# apart from `png`, which the studio OSD layer needs to encode its zones. The
+# optional `ui` feature adds shared egui widgets used by both desktop apps, so
+# the engine stays usable headless (CLI, studio backend) without egui.
+png = "0.18"
+# install helpers verify every pushed file by SHA-256
+sha2 = "0.10"
+# passive USB detection: is a goggles plugged in, in normal or ADB mode?
+nusb = "0.1.14"
+# minimal async executor for the DUML flip (bulk_in/bulk_out are async in nusb)
+pollster = "0.3"
+eframe = { version = "0.33", optional = true }
+# `update` feature: the daily GitHub release check and the self-update.
+ureq = { version = "2", optional = true, features = ["json"] }
+serde = { version = "1", optional = true, features = ["derive"] }
+# `snapshot` feature only: render the shared UI to PNG for design review. Heavy
+# (wgpu), so kept out of the default build/test; opt in with --features snapshot.
+egui_kittest = { version = "0.33", features = ["wgpu", "snapshot"], optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"], optional = true }
+
+# `mirror` feature (Windows): the GPU decoder (Media Foundation + Direct3D 11)
+# behind the LiveView & Studio window.
+# `sim` feature (Windows): Windows.Graphics.Capture + the video processor + the
+# H.264 encoder (the graphics card's, else Windows' software one) behind PC
+# Mirroring (extra features below).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    # simulator: window capture + encode on the graphics card
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "Win32_System_Ole",
+    "Win32_System_Performance",
+    "Win32_System_Variant",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[[example]]
+name = "studio_probe"
+required-features = ["mirror"]
+
+[features]
+ui = ["dep:eframe"]
+update = ["dep:ureq", "dep:serde"]
+snapshot = ["ui", "dep:egui_kittest", "dep:image"]
+# the LiveView & Studio window: the goggles' screen with their remote, and the
+# Studio output with its OBS window and instant join (Windows only)
+mirror = ["ui", "dep:windows"]
+# the PC-window simulator: capture a PC window, encode on the graphics card, and
+# play it full-screen in the goggles (Windows only)
+sim = ["dep:windows"]
+# Windows: the adb redistributable embedded in the app (third_party/adb/win,
+# staged by build.rs) and extracted at run time, so the PC needs nothing else
+bundled-adb = []

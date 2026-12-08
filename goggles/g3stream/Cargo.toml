@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "g3stream"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "OpenG3 on-device helper (aarch64): relays the tapped video to the PC over adb, answers clock pings, injects remote buttons."
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+panic = "abort"
+strip = true
+
+# Standalone crate: built for the goggles, not part of the desktop workspace.
+[workspace]

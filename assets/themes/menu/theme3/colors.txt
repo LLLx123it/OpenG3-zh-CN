@@ -1,0 +1,5 @@
+# DJI colour -> theme colour (RRGGBB RRGGBB)
+FFCC00 FF9628
+737373 7C879C
+# menu panel gradient: top-left top-right bottom-right bottom-left
+panel 4D341F 0B0C12 4D253D 0B0C12

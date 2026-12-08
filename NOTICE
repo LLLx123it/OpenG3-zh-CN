@@ -1,0 +1,86 @@
+OpenG3
+Copyright (C) 2026 OpenG3 contributors
+
+This program is free software: you can redistribute it and/or modify it under the terms
+of the GNU Affero General Public License as published by the Free Software Foundation,
+either version 3 of the License, or (at your option) any later version. See the LICENSE
+file for the full text.
+
+================================================================================
+Third-party components
+================================================================================
+
+Android Platform Tools (adb and companion DLLs), under third_party/adb/
+  - Role: USB/ADB transport to the goggles on the host PC.
+  - Author: The Android Open Source Project.
+  - License: Apache License 2.0. Redistributed unmodified; see third_party/adb/.
+
+egui / eframe (desktop UI)
+  - Author: Emil Ernerfeldt and contributors.
+  - License: MIT OR Apache-2.0 (permissive; compatible with AGPL-3.0).
+
+png (PNG encoding of the studio OSD zones, desktop)
+  - Author: The image-rs developers.
+  - License: MIT OR Apache-2.0 (permissive; compatible with AGPL-3.0).
+
+Other Rust crates compiled into the desktop apps
+  - The direct ones: windows (Microsoft; Direct3D 11, Media Foundation, window
+    capture), nusb (USB), sha2, ureq with rustls and ring (the update check's
+    HTTPS), serde, pollster, image, rfd — MIT OR Apache-2.0, except rfd (MIT)
+    and ring (Apache-2.0 AND ISC).
+  - Their dependencies, a few hundred crates, are listed with their versions in
+    desktop/Cargo.lock; `cargo metadata` gives each one's license. All are
+    permissive and compatible with AGPL-3.0: MIT, Apache-2.0, BSD, ISC, Zlib,
+    Unicode-3.0, BSL-1.0, CC0-1.0, Unlicense, CDLA-Permissive-2.0 (webpki-roots,
+    the root certificates), and egui's built-in fonts (SIL OFL 1.1, Ubuntu Font
+    Licence 1.0).
+
+stb_truetype (font rasterization, goggles theme mod)
+  - Author: Sean Barrett.
+  - License: Public Domain / MIT (compatible with AGPL-3.0).
+
+Fonts, under assets/fonts/ (the app's wordmark, and the font library the
+installer puts on the goggles for the menus and the OSD)
+  - Audiowide: Brian J. Bonislawsky DBA Astigmatic (AOETI).
+  - Michroma: The Michroma Project Authors.
+  - Orbitron: The Orbitron Project Authors.
+  - Rajdhani: Indian Type Foundry.
+  - Russo One: Jovanny Lemonad.
+  - License: SIL Open Font License 1.1, redistributed unmodified; each font's
+    license is next to it (assets/fonts/OFL_*.txt).
+
+goggle-3-liveview (DJI "Share LiveView" session protocol)
+  - Role: the share-session handshake/ACK protocol in the goggles helper
+    (g3stream, share.rs) was ported from knpuma's LiveProtocol.cs.
+  - Author: knpuma (github.com/knpuma/goggle-3-liveview).
+  - License: MIT (permissive; compatible with AGPL-3.0).
+
+WIKI-HACK-DJI-OSD (OSD theme artwork)
+  - Role: the built-in OSD themes (assets/themes/osd/) are redrawn at the
+    Goggles 3 sizes after EVilm1's custom Goggles V2 OSD.
+  - Author: EVilm1 (github.com/EVilm1/WIKI-HACK-DJI-OSD).
+  - License: GPL-3.0 (compatible with AGPL-3.0).
+
+toolya (session-only SELinux switch — reverse-engineered facts)
+  - Role: the `selinux_state` kernel addresses and the "clear the enforce byte via
+    devmem" permissive-switch technique used by `provision.rs` come from toolya's
+    reverse engineering of the goggles. OpenG3's implementation of it is its own.
+  - License: toolya is AGPL-3.0 (same license as OpenG3).
+  - Reference: public DJI Goggles 3 research by toolya.
+
+================================================================================
+Trademarks
+================================================================================
+
+"DJI", "Goggles 3", and related marks are trademarks of SZ DJI Technology Co., Ltd.
+OpenG3 is an independent project and is not affiliated with, endorsed by, or sponsored
+by DJI. These names are used only for identification and interoperability.
+
+================================================================================
+Not included in this repository
+================================================================================
+
+OpenG3 does NOT contain and will NEVER contain DJI proprietary firmware material: stock
+firmware, extracted libraries (e.g. gps.default.so), device images (*.img), or
+reverse-engineering dumps. Users obtain these from their own device at install time. The
+theme/artwork policy is in assets/README.md. See docs/SAFETY.md.

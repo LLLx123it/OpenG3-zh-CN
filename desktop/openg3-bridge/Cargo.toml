@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "openg3-bridge"
+version.workspace = true
+edition = "2021"
+license = "AGPL-3.0-or-later"
+repository.workspace = true
+description = "OpenG3 Bridge — the studio PC app: goggles status, the Studio output and its OBS window."
+
+[dependencies]
+openg3-core = { path = "../openg3-core", features = ["ui", "update", "bundled-adb"] }
+eframe = "0.33"
+
+# Windows: the OBS window — the drone's video decoded on the graphics card
+# (Media Foundation + Direct3D 11) for OBS's "Window Capture", without the
+# delay of a media source. Other OSes serve OBS through the Media Source and
+# Browser sources until they get a decoder of their own.
+[target.'cfg(windows)'.dependencies]
+openg3-core = { path = "../openg3-core", features = ["mirror"] }

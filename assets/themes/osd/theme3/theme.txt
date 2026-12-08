@@ -1,0 +1,15 @@
+# OSD theme "Theme 3", after EVilm1/WIKI-HACK-DJI-OSD (GPL-3.0).
+# One line per picture: <EW resource> <number of states>.
+DuImageOsdSignalSmall 8
+DuImageBatteryNormalBitmap 11
+DuImageSatelite 6
+DuImageGlassBattery 3
+DuImageRCTextBitmap 5
+DuImageHDTextBitmap 5
+DuImageRCSDCardBitmap 3
+DuImageUavSDCardRecBitmap 3
+DuImageGear 7
+DuImageOSDMbpsBitmap 1
+DuImageGlassBatteryCharge 1
+DuImageOSDCenterBitmap 1
+DuThemedControlsCapsuleStateStrip 3

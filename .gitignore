@@ -1,0 +1,35 @@
+# --- Rust / Cargo ---
+/target
+**/target/
+*.pdb
+
+# --- Goggles mod build outputs (build from source) ---
+*.o
+*.obj
+goggles/**/*.so
+goggles/**/build/
+
+# --- Desktop build outputs ---
+*.exe
+*.app/
+*.dmg
+
+# --- Portable app local config (kept next to the exe at runtime) ---
+openg3-config.*
+openg3-bridge-config.*
+
+# --- OS junk ---
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ================================================================
+# DJI PROPERTY — MUST NEVER BE COMMITTED (see docs/SAFETY.md)
+# ================================================================
+*.img
+**/recon/
+**/gps.default*.so
+**/stock_bmps/
+**/stock_frames/
+# Third-party redistributables that ARE allowed live under third_party/
+# and are force-added there with their NOTICE.

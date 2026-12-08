@@ -1,0 +1,14 @@
+# Menu theme "Night".
+# One line per picture: <EW resource> <number of states>.
+DuImageStatusIcon 3
+DuImageAlbumIcon 3
+DuImageTransmissionIcon 3
+DuImageSettingsIcon 3
+DuImageMoreIcon 3
+DuImageFocusBorder 1
+DuImageUpDownSelectBitmap 2
+DuImageMenuSwitch 4
+DuImageEnterBitmap 1
+DuThemedControlsCommonBackground 1
+DuThemedControlsToastBackground 1
+DuThemedControlsCapsuleBackground 2

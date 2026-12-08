@@ -1,0 +1,19 @@
+# OpenG3 desktop — Cargo workspace.
+#   openg3-core   device engine (ADB, status, studio output)
+#   openg3        main control app
+#   openg3-bridge studio control-room app
+
+[workspace]
+resolver = "2"
+members = [
+    "openg3-core",
+    "openg3-bridge",
+    "openg3",
+]
+
+[workspace.package]
+# one version for the three crates: a release's tag (vX.Y.Z) is the apps' version
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/LeZed97/OpenG3"   # also openg3-core::update::{OWNER, REPO}
