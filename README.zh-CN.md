@@ -2,7 +2,7 @@
 
 <img src="docs/media/hero.webp" alt="OpenG3 —— 大疆 Goggles 3 的开源 mod 平台" width="100%">
 
-### 本仓库是 [LeZed97/OpenG3](https://github.com/LeZed97/OpenG3) 的中文派生版
+### 本仓库是 [LeZed97/OpenG3](https://github.com/LeZed97/OpenG3) 的中文衍生版
 
 原始项目、全部核心功能与技术方案均由 **LeZed97** 开发，原仓库：<https://github.com/LeZed97/OpenG3>。
 **特别感谢原作者的开源与分享**，没有它就没有这个中文化版本。

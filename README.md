@@ -2,7 +2,7 @@
 
 <img src="docs/media/hero.webp" alt="OpenG3 — the open-source modding platform for the DJI Goggles 3" width="100%">
 
-### 本仓库是 [LeZed97/OpenG3](https://github.com/LeZed97/OpenG3) 的中文派生版 · Chinese derivative of LeZed97/OpenG3
+### 本仓库是 [LeZed97/OpenG3](https://github.com/LeZed97/OpenG3) 的中文衍生版 · Chinese derivative of LeZed97/OpenG3
 
 原始项目、全部核心功能与技术方案均由 **LeZed97** 开发 —— 原仓库：<https://github.com/LeZed97/OpenG3>
 **特别感谢原作者的开源与分享（Many thanks to LeZed97 for open-sourcing this project）。**
