@@ -77,7 +77,11 @@ impl Poller {
         let shared = Arc::new(Mutex::new(Snapshot::default()));
         let s = shared.clone();
         std::thread::spawn(move || {
-            let adb = Adb::new(adb::locate());
+            // the same adb the rest of the app uses: this thread only had
+            // `locate()`, which finds nothing once the exe is moved away from
+            // its adb (a lone openg3.exe on the desktop), and the status then
+            // sat at "connecting" forever
+            let adb = Adb::new(adb::bundled());
             adb.start_server();
             loop {
                 let usb = crate::usb::scan().mode;
@@ -133,6 +137,29 @@ pub fn note_with_tip(ui: &mut egui::Ui, text: impl Into<String>, tip: impl Into<
     ui.label(egui::RichText::new(text.into()).color(GREY).size(12.5)).on_hover_text(tip.into());
 }
 
+/// A CJK font from the system, for the Chinese interface: (path, face in the
+/// file). The first one that opens wins; none leaves Latin text only.
+const CJK_FONTS: &[(&str, u32)] = &[
+    ("C:/Windows/Fonts/msyh.ttc", 0),  // Microsoft YaHei
+    ("C:/Windows/Fonts/msyhl.ttc", 0), // Microsoft YaHei Light
+    ("C:/Windows/Fonts/Deng.ttf", 0),  // DengXian
+    ("C:/Windows/Fonts/simhei.ttf", 0),
+    ("C:/Windows/Fonts/simsun.ttc", 0),
+    ("/System/Library/Fonts/PingFang.ttc", 0),
+    ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
+    ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 0),
+    ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0),
+];
+
+fn cjk_font() -> Option<egui::FontData> {
+    CJK_FONTS.iter().find_map(|&(path, index)| {
+        let bytes = std::fs::read(path).ok()?;
+        let mut data = egui::FontData::from_owned(bytes);
+        data.index = index;
+        Some(data)
+    })
+}
+
 /// Apply the OpenG3 look: dark theme, teal accent, rounded surfaces, the brand
 /// font and a clear type scale. Call once at startup (both apps use it).
 pub fn apply_theme(ctx: &egui::Context) {
@@ -143,6 +170,14 @@ pub fn apply_theme(ctx: &egui::Context) {
         std::sync::Arc::new(egui::FontData::from_static(include_bytes!("../../../assets/fonts/Orbitron.ttf"))),
     );
     fonts.families.insert(egui::FontFamily::Name("brand".into()), vec!["orbitron".to_owned()]);
+    // CJK fallback, last in both families: egui's own fonts carry no Han
+    // glyphs, so the Chinese interface would draw empty boxes without it.
+    if let Some(cjk) = cjk_font() {
+        fonts.font_data.insert("cjk".to_owned(), std::sync::Arc::new(cjk));
+        for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts.families.entry(fam).or_default().push("cjk".to_owned());
+        }
+    }
     ctx.set_fonts(fonts);
 
     let mut style = (*ctx.style()).clone();
@@ -279,7 +314,7 @@ pub fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -
         .inner
 }
 
-/// A section title inside a card (e.g. "Appearance"), marked by a short accent
+/// A section title inside a card (e.g. "外观"), marked by a short accent
 /// bar under it.
 pub fn subheading(ui: &mut egui::Ui, text: &str) {
     ui.label(egui::RichText::new(text).size(18.0).color(TEXT));
@@ -549,11 +584,11 @@ pub struct OverlayPick {
     pub note: Option<String>,
 }
 
-/// The "Overlay" row: Off / Camera / PC mirroring, with — for PC mirroring — a
+/// The "叠加画面" row: Off / Camera / PC mirroring, with — for PC mirroring — a
 /// window picker beside the choice and a status line under it. Returns the newly
 /// picked mode ("" / "camera" / "pc").
 fn overlay_row(ui: &mut egui::Ui, cur: &str, o: &mut OverlayPick) -> Option<String> {
-    row_label(ui, "Overlay");
+    row_label(ui, "叠加画面");
     let mut picked = None;
     ui.horizontal(|ui| {
         let labels: Vec<&str> = mods::OVERLAY.iter().map(|(_, l)| *l).collect();
@@ -565,7 +600,7 @@ fn overlay_row(ui: &mut egui::Ui, cur: &str, o: &mut OverlayPick) -> Option<Stri
             let current = o.pick.and_then(|h| o.windows.iter().find(|(hw, _)| *hw == h)).map(|(_, t)| t.clone());
             let mut open = false;
             egui::ComboBox::from_id_salt("overlay_pc_window")
-                .selected_text(current.unwrap_or_else(|| "Pick a window…".into()))
+                .selected_text(current.unwrap_or_else(|| "选择窗口…".into()))
                 .width((ui.available_width() - 4.0).max(150.0))
                 .show_ui(ui, |ui| {
                     open = true;
@@ -622,12 +657,25 @@ fn font_row(ui: &mut egui::Ui, label: &str, id: &str, fonts: &[(String, String)]
     picked
 }
 
-/// The two wallpapers' previews, when the app has read them from the goggles
-/// (DJI's own, and the custom one).
+/// A picture of the goggles' SD card, as the "壁纸" row lists it: its file name on
+/// the card, and a preview read from the cropped copy the app keeps there.
+pub struct SdWallpaper {
+    pub name: String,
+    pub tex: Option<egui::TextureHandle>,
+}
+
+/// The wallpapers' previews, when the app has read them from the goggles (DJI's
+/// own, the custom one, and every picture of the SD card).
 #[derive(Default)]
 pub struct WallpaperThumbs {
     pub dji: Option<egui::TextureHandle>,
     pub custom: Option<egui::TextureHandle>,
+    /// the card's pictures, by name
+    pub sd: Vec<SdWallpaper>,
+    /// the card picture in use (its file name), empty when none is
+    pub sd_selected: String,
+    /// true while the card's list has not been read yet
+    pub sd_pending: bool,
 }
 
 /// What the user did in the mods' settings.
@@ -635,8 +683,17 @@ pub struct WallpaperThumbs {
 pub enum ModAction {
     /// a setting's new value, to write to the goggles
     Set(Which, String),
-    /// "Import…": pick a picture on the PC for the custom wallpaper
+    /// "导入…": pick a picture on the PC for the custom wallpaper
     ImportWallpaper,
+    /// "存到 SD 卡…": pick pictures on the PC, cropped to 1920x1080 and written
+    /// to the goggles' card, for the "壁纸" row's own list
+    ImportSdWallpaper,
+    /// a picture of the goggles' SD card, by its full path on the card
+    SetSdWallpaper(String),
+    /// rename a card picture (its path; the app asks for the new name)
+    RenameSdWallpaper(String),
+    /// delete a card picture (its path; the app asks first)
+    DeleteSdWallpaper(String),
 }
 
 /// A wallpaper preview's size (16:9, as the goggles' screen).
@@ -656,7 +713,7 @@ fn wallpaper_tile(ui: &mut egui::Ui, label: &str, tex: Option<&egui::TextureHand
             }
             None => {
                 p.rect_filled(pic, 6.0, INPUT);
-                p.text(pic.center(), egui::Align2::CENTER_CENTER, "Read from the goggles", egui::FontId::proportional(12.0), GREY);
+                p.text(pic.center(), egui::Align2::CENTER_CENTER, "从眼镜读取", egui::FontId::proportional(12.0), GREY);
             }
         }
         let ring = if on {
@@ -681,42 +738,160 @@ fn wallpaper_tile(ui: &mut egui::Ui, label: &str, tex: Option<&egui::TextureHand
     resp
 }
 
+/// A picture of the card, as a small clickable preview with its name under it.
+const SD_TILE: egui::Vec2 = egui::vec2(132.0, 74.0);
+
+fn sd_tile(ui: &mut egui::Ui, label: &str, tex: Option<&egui::TextureHandle>, on: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(SD_TILE.x, SD_TILE.y + 20.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, label));
+    if ui.is_rect_visible(rect) {
+        let pic = egui::Rect::from_min_size(rect.min, SD_TILE);
+        let p = ui.painter();
+        match tex {
+            Some(t) => {
+                egui::Image::new((t.id(), SD_TILE)).corner_radius(5).paint_at(ui, pic);
+            }
+            None => {
+                p.rect_filled(pic, 5.0, INPUT);
+                p.text(pic.center(), egui::Align2::CENTER_CENTER, "裁切中…", egui::FontId::proportional(11.0), GREY);
+            }
+        }
+        let ring = if on {
+            egui::Stroke::new(2.5, ACCENT)
+        } else if resp.hovered() {
+            egui::Stroke::new(1.5, TEXT)
+        } else {
+            egui::Stroke::new(1.0, STROKE)
+        };
+        p.rect_stroke(pic, 5.0, ring, egui::StrokeKind::Inside);
+        let (font, color) = (egui::FontId::proportional(11.0), if on { ACCENT } else { TEXT });
+        // a long name is cut to what fits under the preview
+        let shown: String = if label.chars().count() > 13 {
+            format!("{}…", label.chars().take(12).collect::<String>())
+        } else {
+            label.to_owned()
+        };
+        p.text(egui::pos2(pic.center().x, pic.bottom() + 11.0), egui::Align2::CENTER_CENTER, shown, font, color);
+    }
+    resp
+}
+
+/// What the "壁纸" row got clicked into this frame.
+#[derive(Default)]
+pub struct WallpaperPicks {
+    /// DJI's own "壁纸" row value ("custom" for the PC one)
+    pub choice: Option<String>,
+    /// a card picture to show now
+    pub sd_use: Option<String>,
+    /// a card picture to rename (its path; the app asks for the new name)
+    pub sd_rename: Option<String>,
+    /// a card picture to delete (its path; the app asks first)
+    pub sd_delete: Option<String>,
+    pub import: bool,
+    pub to_card: bool,
+}
+
 /// The wallpapers as two previews to click (DJI's, the custom one), and the
 /// button that imports a custom one, on the custom one's right — the three
 /// centred in the section (egui lays a row out from its left edge, so the
-/// row's width is added up first and the free space put before it).
-fn wallpaper_row(ui: &mut egui::Ui, cur: &str, thumbs: &WallpaperThumbs) -> (Option<String>, bool) {
+/// row's width is added up first and the free space put before it). Every
+/// picture of the SD card follows in its own block under them, laid out in rows
+/// that fit the panel, so the card can be browsed here — and, right-clicked,
+/// renamed or deleted from here.
+fn wallpaper_row(ui: &mut egui::Ui, cur: &str, thumbs: &WallpaperThumbs) -> WallpaperPicks {
     const GAP: f32 = 14.0;
     const IMPORT_W: f32 = 120.0;
-    row_label(ui, "Wallpaper");
-    let (mut picked, mut import) = (None, false);
+    row_label(ui, "壁纸");
+    let mut picks = WallpaperPicks::default();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = GAP;
         let row = 2.0 * TILE.x + IMPORT_W + 2.0 * GAP;
-        let pad = (ui.available_width() - row) / 2.0;
+        // the panel's own idea of its width can exceed the window (the window is
+        // not always as wide as the layout asks for), which clips the right edge:
+        // the window's width is the safer bound
+        let width = ui.available_width().min(ui.ctx().screen_rect().width() - 48.0);
+        let pad = (width - row) / 2.0;
         if pad > 0.0 {
             ui.add_space(pad);
         }
         for (i, (value, label)) in mods::WALLPAPER.iter().enumerate() {
             let tex = if i == 0 { thumbs.dji.as_ref() } else { thumbs.custom.as_ref() };
             if wallpaper_tile(ui, label, tex, cur == *value).clicked() && cur != *value {
-                picked = Some((*value).to_owned());
+                picks.choice = Some((*value).to_owned());
             }
         }
         // centred on the previews
-        ui.allocate_ui_with_layout(egui::vec2(IMPORT_W, TILE.y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let b = egui::Button::new(egui::RichText::new("Import…").color(TEXT))
-                .fill(INPUT)
-                .stroke(egui::Stroke::new(1.0, STROKE))
-                .corner_radius(egui::CornerRadius::same(7))
-                .min_size(egui::vec2(IMPORT_W, 34.0));
-            import = ui
-                .add(b)
-                .on_hover_text("Pick a picture on this PC: it becomes the custom wallpaper (cropped to fill 1920×1080).")
+        ui.allocate_ui_with_layout(egui::vec2(IMPORT_W, TILE.y), egui::Layout::top_down(egui::Align::Center), |ui| {
+            ui.add_space((TILE.y - 2.0 * 34.0 - 6.0) / 2.0);
+            let button = |ui: &mut egui::Ui, text: &str| {
+                ui.add(
+                    egui::Button::new(egui::RichText::new(text).color(TEXT))
+                        .fill(INPUT)
+                        .stroke(egui::Stroke::new(1.0, STROKE))
+                        .corner_radius(egui::CornerRadius::same(7))
+                        .min_size(egui::vec2(IMPORT_W, 34.0)),
+                )
+            };
+            picks.import = button(ui, "导入…")
+                .on_hover_text("在这台电脑上选一张图片：它会成为自定义壁纸（裁剪为 1920×1080 铺满）。")
+                .clicked();
+            ui.add_space(6.0);
+            // DJI stretches whatever the card holds into its background box, so
+            // pictures go through the PC's 1920x1080 crop first
+            picks.to_card = button(ui, "存到 SD 卡…")
+                .on_hover_text("选图片存进眼镜的 SD 卡（自动裁剪为 1920×1080，避免比例变形）：在眼镜的「壁纸」里就能选到。")
                 .clicked();
         });
     });
-    (picked, import)
+    // every picture on the card, in rows that fit the panel (a long strip would
+    // be clipped), each with a right-click menu to rename or delete it
+    if !thumbs.sd.is_empty() {
+        ui.add_space(10.0);
+        row_label(ui, "卡上的壁纸");
+        let gap = 10.0;
+        let avail = ui
+            .available_width()
+            .min(ui.ctx().screen_rect().width() - 48.0)
+            .clamp(200.0, 1600.0);
+        let per_row = (((avail + gap) / (SD_TILE.x + gap)).floor() as usize).max(1);
+        for chunk in thumbs.sd.chunks(per_row) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for w in chunk {
+                    let path = format!("/mnt/media_rw/sdcard0/OpenG3/{}", w.name);
+                    let on = thumbs.sd_selected == w.name;
+                    let resp = sd_tile(ui, &w.name, w.tex.as_ref(), on)
+                        .on_hover_text(format!("{}\n左键：用它当壁纸\n右键：重命名 / 删除", w.name));
+                    if resp.clicked() && !on {
+                        picks.sd_use = Some(path.clone());
+                    }
+                    resp.context_menu(|ui| {
+                        if !on && ui.button("用它当壁纸").clicked() {
+                            picks.sd_use = Some(path.clone());
+                            ui.close();
+                        }
+                        if ui.button("重命名…").clicked() {
+                            picks.sd_rename = Some(path.clone());
+                            ui.close();
+                        }
+                        if ui.button("删除…").clicked() {
+                            picks.sd_delete = Some(path.clone());
+                            ui.close();
+                        }
+                    });
+                }
+            });
+            ui.add_space(6.0);
+        }
+        note(ui, "卡上的照片会被自动裁成 1920×1080 再显示，比例不会变形；点一下即切换，右键可重命名或删除。");
+    } else if thumbs.sd_pending {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label("正在读取卡上的壁纸…");
+        });
+    }
+    picks
 }
 
 /// A [`group`] whose content is at least `min_h` tall, for groups shown side by
@@ -751,21 +926,21 @@ pub fn mod_settings_ui(ui: &mut egui::Ui, s: &mut mods::Settings, thumbs: &Wallp
     };
     let cur = |w: Which| s.get(w);
 
-    subheading(ui, "Appearance");
-    let (wallpaper, import) = wallpaper_row(ui, cur(Which::Wallpaper), thumbs);
-    pick(Which::Wallpaper, wallpaper);
+    subheading(ui, "外观");
+    let wp = wallpaper_row(ui, cur(Which::Wallpaper), thumbs);
+    pick(Which::Wallpaper, wp.choice.clone());
     ui.add_space(12.0);
     let menu = |ui: &mut egui::Ui, pick: &mut dyn FnMut(Which, Option<String>)| {
-        pick(Which::MenuTheme, choice_row(ui, "Theme", "menu_theme", mods::MENU_THEMES, cur(Which::MenuTheme)));
-        pick(Which::MenuFont, font_row(ui, "Font", "menu_font", &s.fonts, cur(Which::MenuFont)));
-        pick(Which::MenuColour, colour_row(ui, "Font colour", "menu_colour", cur(Which::MenuColour)));
+        pick(Which::MenuTheme, choice_row(ui, "主题", "menu_theme", mods::MENU_THEMES, cur(Which::MenuTheme)));
+        pick(Which::MenuFont, font_row(ui, "字体", "menu_font", &s.fonts, cur(Which::MenuFont)));
+        pick(Which::MenuColour, colour_row(ui, "字体颜色", "menu_colour", cur(Which::MenuColour)));
     };
     let osd = |ui: &mut egui::Ui, pick: &mut dyn FnMut(Which, Option<String>)| {
-        pick(Which::OsdTheme, choice_row(ui, "Theme", "osd_theme", mods::OSD_THEMES, cur(Which::OsdTheme)));
-        pick(Which::OsdFont, font_row(ui, "Font", "osd_font", &s.fonts, cur(Which::OsdFont)));
-        pick(Which::OsdColour, colour_row(ui, "Font colour", "osd_colour", cur(Which::OsdColour)));
-        pick(Which::Curved, choice_row(ui, "Curved OSD", "osd_curve", mods::CURVE, cur(Which::Curved)));
-        pick(Which::OsdMire, colour_row(ui, "Crosshair colour", "osd_mire", cur(Which::OsdMire)));
+        pick(Which::OsdTheme, choice_row(ui, "主题", "osd_theme", mods::OSD_THEMES, cur(Which::OsdTheme)));
+        pick(Which::OsdFont, font_row(ui, "字体", "osd_font", &s.fonts, cur(Which::OsdFont)));
+        pick(Which::OsdColour, colour_row(ui, "字体颜色", "osd_colour", cur(Which::OsdColour)));
+        pick(Which::Curved, choice_row(ui, "曲面 OSD", "osd_curve", mods::CURVE, cur(Which::Curved)));
+        pick(Which::OsdMire, colour_row(ui, "准星颜色", "osd_mire", cur(Which::OsdMire)));
     };
     if ui.available_width() >= SIDE_BY_SIDE_MIN {
         // Menu on the left, OSD on the right, at the height of the taller one
@@ -774,7 +949,7 @@ pub fn mod_settings_ui(ui: &mut egui::Ui, s: &mut mods::Settings, thumbs: &Wallp
         let h = ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
         let mut tallest = 0.0f32;
         ui.columns(2, |cols| {
-            tallest = tallest.max(group_sized(&mut cols[0], "Menu", h, |ui| menu(ui, &mut pick)).1);
+            tallest = tallest.max(group_sized(&mut cols[0], "菜单", h, |ui| menu(ui, &mut pick)).1);
             tallest = tallest.max(group_sized(&mut cols[1], "OSD", h, |ui| osd(ui, &mut pick)).1);
         });
         if tallest != h {
@@ -782,24 +957,28 @@ pub fn mod_settings_ui(ui: &mut egui::Ui, s: &mut mods::Settings, thumbs: &Wallp
             ui.ctx().request_repaint();
         }
     } else {
-        group(ui, "Menu", |ui| menu(ui, &mut pick));
+        group(ui, "菜单", |ui| menu(ui, &mut pick));
         ui.add_space(10.0);
         group(ui, "OSD", |ui| osd(ui, &mut pick));
     }
     ui.add_space(16.0);
-    subheading(ui, "Features");
+    subheading(ui, "功能");
     pick(Which::Overlay, overlay_row(ui, cur(Which::Overlay), overlay));
-    note(ui, "A picture in a small window in the top-left corner, over the interface. Camera: the goggles' own camera — the goggles' PiP (picture-in-picture) view, the other way around. PC mirroring: a PC window, like full-screen PC Mirroring but in the corner (they cannot run at the same time).");
+    note(ui, "在界面左上角的小窗口里显示画面。摄像头：使用眼镜自带的摄像头——相当于眼镜自带画中画的反向用法。电脑投屏：把一个电脑窗口投到角落，与全屏电脑投屏类似（两者不能同时运行）。");
     ui.add_space(8.0);
-    pick(Which::Otg, choice_row(ui, "USB-C PC mode", "otg", mods::OTG, cur(Which::Otg)));
-    note(ui, "Off, the goggles are not seen over USB-C while they are on. On forces OTG mode so one USB-C ↔ USB-C cable gives both data and charging — for long sessions. A USB-C-to-USB-A cable does not charge the goggles.");
+    pick(Which::Otg, choice_row(ui, "USB-C 电脑模式", "otg", mods::OTG, cur(Which::Otg)));
+    note(ui, "关闭时，眼镜开机状态下无法通过 USB-C 被识别。开启会强制使用 OTG 模式，这样一根 USB-C ↔ USB-C 线就能同时传输数据和充电——适合长时间使用。USB-C 转 USB-A 线不会给眼镜充电。");
 
     if let Some((w, v)) = &changed {
         s.set(*w, v);
     }
     match changed {
         Some((w, v)) => Some(ModAction::Set(w, v)),
-        None if import => Some(ModAction::ImportWallpaper),
+        None if wp.sd_use.is_some() => Some(ModAction::SetSdWallpaper(wp.sd_use.unwrap())),
+        None if wp.sd_rename.is_some() => Some(ModAction::RenameSdWallpaper(wp.sd_rename.unwrap())),
+        None if wp.sd_delete.is_some() => Some(ModAction::DeleteSdWallpaper(wp.sd_delete.unwrap())),
+        None if wp.import => Some(ModAction::ImportWallpaper),
+        None if wp.to_card => Some(ModAction::ImportSdWallpaper),
         None => None,
     }
 }
@@ -824,12 +1003,12 @@ pub fn status_ui(ui: &mut egui::Ui, snap: &Snapshot) {
     // row, so we pre-compute the row's width from the text and add the
     // matching left space.
     let left_label = if snap.adb_ready() {
-        "Connected · ADB mode"
+        "已连接 · ADB 模式"
     } else {
         match snap.usb {
-            Mode::Normal => "Connected · Normal mode",
-            Mode::Adb | Mode::Other => "Connected · connecting…",
-            Mode::Absent => "Not connected",
+            Mode::Normal => "已连接 · 普通模式",
+            Mode::Adb | Mode::Other => "已连接 · 连接中…",
+            Mode::Absent => "未连接",
         }
     };
     // the mods, with the version they were installed by
@@ -837,12 +1016,12 @@ pub fn status_ui(ui: &mut egui::Ui, snap: &Snapshot) {
     let outdated = mods.is_some_and(|s| s.mods_outdated());
     let right_label = if snap.adb_ready() {
         Some(match mods.map(|s| s.mods_version.as_deref()) {
-            Some(Some(v)) => format!("Mods: installed · {}", crate::shown_version(v)),
-            Some(None) => "Mods: installed · older version".to_owned(),
-            None => "Mods: not installed".to_owned(),
+            Some(Some(v)) => format!("Mod：已安装 · {}", crate::shown_version(v)),
+            Some(None) => "Mod：已安装 · 版本较旧".to_owned(),
+            None => "Mod：未安装".to_owned(),
         })
     } else if snap.usb == Mode::Normal {
-        Some("Switch to ADB mode to manage".to_owned())
+        Some("切换到 ADB 模式以管理".to_owned())
     } else {
         None
     };
@@ -882,18 +1061,18 @@ pub fn status_ui(ui: &mut egui::Ui, snap: &Snapshot) {
     if let Some(s) = mods.filter(|_| outdated) {
         let app = crate::shown_version(crate::VERSION);
         let which = match &s.mods_version {
-            Some(v) => format!("The mods on the goggles are {}, older than this app ({app})", crate::shown_version(v)),
-            None => format!("The mods on the goggles are older than this app ({app})"),
+            Some(v) => format!("眼镜上的 mod 是 {}，比本应用（{app}）旧", crate::shown_version(v)),
+            None => format!("眼镜上的 mod 比本应用（{app}）旧"),
         };
         ui.add_space(6.0);
         ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new(format!("{which}: reinstall the mods to update them.")).size(12.5).color(ACCENT));
+            ui.label(egui::RichText::new(format!("{which}：请重新安装 mod 以更新。")).size(12.5).color(ACCENT));
         });
     }
 
     if let Some(e) = &snap.error {
         ui.add_space(6.0);
-        ui.colored_label(RED, format!("Status error: {e}"));
+        ui.colored_label(RED, format!("状态错误：{e}"));
     }
 }
 
@@ -941,8 +1120,7 @@ impl AutoSwitch {
 
 /// With no goggles on the bus (both apps): the cable that works. Out of the box
 /// their USB-C port works the other way round (it sends their video to a phone).
-pub const CABLE_NOTE: &str = "Connect the goggles with a USB-A to USB-C cable — a USB-C to USB-C cable only works \
-     once the mods' USB-C PC mode is on.";
+pub const CABLE_NOTE: &str = "请使用 USB-A 转 USB-C 线连接眼镜——USB-C 转 USB-C 线要等 mod 的 USB-C 电脑模式打开后才可用。";
 
 /// The goggles in normal USB mode: the switch to ADB (both apps). When the
 /// WinUSB driver is already bound it starts on its own ([`AutoSwitch`]), so
@@ -953,7 +1131,7 @@ pub const CABLE_NOTE: &str = "Connect the goggles with a USB-A to USB-C cable �
 pub fn adb_switch_ui(ui: &mut egui::Ui, busy: bool, auto: &mut AutoSwitch) -> bool {
     use crate::usb::Zadig;
     if busy {
-        note(ui, "Switching to ADB mode…");
+        note(ui, "正在切换到 ADB 模式…");
         return false;
     }
     // probed only while idle, so it never claims interface 4 while a switch needs it
@@ -971,16 +1149,16 @@ pub fn adb_switch_ui(ui: &mut egui::Ui, busy: bool, auto: &mut AutoSwitch) -> bo
                 false
             }
         };
-        note(ui, "Goggles in normal mode — switching to ADB automatically to read their state.");
+        note(ui, "眼镜处于普通模式——正在自动切换到 ADB 以读取其状态。");
         ui.add_space(6.0);
-        return secondary_button(ui, "Switch to ADB mode (retry)", true) || start;
+        return secondary_button(ui, "切换到 ADB 模式（重试）", true) || start;
     }
-    let start = primary_button(ui, "Switch to ADB mode", true);
+    let start = primary_button(ui, "切换到 ADB 模式", true);
     ui.add_space(6.0);
     note(ui, if let Zadig::Busy(_) = zadig {
-        "Interface 4 is busy — close DJI Assistant (or any tool using the goggles), then switch to ADB mode."
+        "接口 4 被占用——请关闭 DJI Assistant（或任何正在使用眼镜的工具），然后再切换到 ADB 模式。"
     } else {
-        "First time on this PC: the WinUSB driver (interface 4) is installed with one Windows prompt, then the goggles switch to ADB."
+        "首次在这台电脑上使用：安装 WinUSB 驱动（接口 4）时 Windows 会提示一次，随后眼镜会切换到 ADB。"
     });
     start
 }
@@ -990,25 +1168,24 @@ pub fn adb_switch_ui(ui: &mut egui::Ui, busy: bool, auto: &mut AutoSwitch) -> bo
 /// Returns `true` when anything changed (the caller saves).
 pub fn studio_settings_ui(ui: &mut egui::Ui, settings: &mut studio::Settings) -> bool {
     let mut changed = studio_items(ui, settings);
-    section(ui, "ITEM COLOUR");
+    section(ui, "元素颜色");
     changed |= studio_colours(ui, &mut settings.color);
     changed
 }
 
-const STATS_TIP: &str = "The resolution, pictures per second and bitrate of the drone's video the Studio \
-    receives (updated every second), top left of the picture.";
+const STATS_TIP: &str = "Studio 收到的无人机视频的分辨率、帧率与码率（每秒更新），显示在画面左上角。";
 
 /// The items sent to the Studio, two by row, then the figures of its video.
 fn studio_items(ui: &mut egui::Ui, s: &mut studio::Settings) -> bool {
     let mut changed = false;
     egui::Grid::new("studio_items").num_columns(2).spacing([28.0, 6.0]).show(ui, |ui| {
         for (i, item) in studio::ITEMS.iter().enumerate() {
-            changed |= ui.checkbox(&mut s.items[i], item.name).changed();
+            changed |= ui.checkbox(&mut s.items[i], item.label).changed();
             if i % 2 == 1 {
                 ui.end_row();
             }
         }
-        changed |= ui.checkbox(&mut s.stats, studio::STATS_NAME).on_hover_text(STATS_TIP).changed();
+        changed |= ui.checkbox(&mut s.stats, studio::STATS_LABEL).on_hover_text(STATS_TIP).changed();
     });
     changed
 }
@@ -1016,7 +1193,7 @@ fn studio_items(ui: &mut egui::Ui, s: &mut studio::Settings) -> bool {
 /// The colour of the Studio's items: as on the goggles ("D"), white, or one of
 /// the goggles' text colours.
 fn studio_colours(ui: &mut egui::Ui, color: &mut Option<[u8; 3]>) -> bool {
-    let list: Vec<(&str, &str)> = [("", "Like the goggles"), ("FFFFFF", "White")]
+    let list: Vec<(&str, &str)> = [("", "同眼镜"), ("FFFFFF", "白色")]
         .into_iter()
         .chain(mods::COLOURS.iter().copied().filter(|(hex, _)| !hex.is_empty()))
         .collect();
@@ -1046,32 +1223,28 @@ pub enum StudioAction {
     Start,
     /// stop the output
     Stop,
-    /// restart the drone's video from a full picture ("Start picture")
+    /// restart the drone's video from a full picture ("从完整画面开始")
     Resync,
     /// open or close the OBS window (where this build decodes one)
     ObsWindow,
 }
 
 // Hover texts the studio panel and the LiveView & Studio window share.
-pub(crate) const OBS_TIP: &str = "A window “OpenG3 Studio” with the drone's video and the picked items, already \
-    decoded: in OBS, “Window Capture” shows it without the delay of a media source.";
-pub(crate) const RESYNC_TIP: &str = "Restarts the goggles' video: the Studio and waiting players start again from a \
-    full picture. The goggles' video freezes half a second: drone on the ground.";
-pub(crate) const WAITING_TIP: &str = "They wait for the drone's first full picture: “Start picture” (drone on the \
-    ground), or the drone connecting.";
+pub(crate) const OBS_TIP: &str = "一个“OpenG3 Studio”窗口，里面有无人机视频和你挑选的元素，且已经解码好：在 OBS 里用“窗口采集”就能拿到它，没有媒体源的延迟。";
+pub(crate) const RESYNC_TIP: &str = "重启眼镜上的视频：Studio 和正在等待的播放器会从完整画面重新开始。眼镜画面会冻结半秒：请让无人机处在地面。";
+pub(crate) const WAITING_TIP: &str = "它们在等待无人机的第一个完整画面：可以用“从完整画面开始”（无人机需在地面），或等无人机接入。";
 
 /// The studio picture's state from its figures: a colour, a short label, and
 /// what it means (for a hover). Amber while players wait for a clean picture.
 pub(crate) fn studio_state(s: &studio::Stats) -> (Color32, &'static str, &'static str) {
     let (c, label, about) = match s.clean {
-        Some(true) => (GREEN, "Clean picture", "the drone's video arrives whole, from a full picture."),
+        Some(true) => (GREEN, "画面完整", "无人机视频从完整画面开始，整段到达。"),
         Some(false) => (
             AMBER,
-            "Damaged picture",
-            "the drone's video was joined mid-stream, or pictures were lost: grey or frozen areas possible. \
-             “Start picture” makes it clean, drone on the ground.",
+            "画面损坏",
+            "无人机视频是在中途接入的，或者丢了画面：可能出现灰块或卡住。“从完整画面开始”可以让它变干净，请在无人机处于地面时操作。",
         ),
-        None => (GREY, "Waiting for the drone's video", "nothing arrives from the drone yet."),
+        None => (GREY, "等待无人机视频", "尚未收到无人机的视频。"),
     };
     (if s.waiting > 0 { AMBER } else { c }, label, about)
 }
@@ -1082,9 +1255,9 @@ pub(crate) fn status_dot(ui: &mut egui::Ui, color: Color32) {
     ui.painter().circle_filled(rect.center(), 4.5, color);
 }
 
-/// "0 players", "1 player", "2 players".
+/// "0 个播放器", "1 个播放器" (Chinese does not inflect for the plural).
 pub(crate) fn count(n: usize, word: &str) -> String {
-    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+    format!("{n} {word}")
 }
 
 /// A remark under a control, smaller (menus and how-tos).
@@ -1109,48 +1282,45 @@ fn address(ui: &mut egui::Ui, value: &str) {
             .corner_radius(4.0)
             .inner_margin(egui::Margin::symmetric(6, 2))
             .show(ui, |ui| ui.label(egui::RichText::new(value).monospace()));
-        if ui.small_button("Copy").on_hover_text("Copy the address").clicked() {
+        if ui.small_button("复制").on_hover_text("复制地址").clicked() {
             ui.ctx().copy_text(value.to_owned());
         }
     });
     ui.add_space(2.0);
 }
 
-/// How to connect OBS, under a collapsed "Connect OBS": through the OBS window
+/// How to connect OBS, under a collapsed "连接 OBS": through the OBS window
 /// when this build decodes one (`obs_window`), and through the Media Source and
 /// Browser sources. Both servers listen on this PC only (127.0.0.1).
 pub(crate) fn studio_obs_help(ui: &mut egui::Ui, obs_window: bool) {
-    egui::CollapsingHeader::new(egui::RichText::new("Connect OBS").strong()).id_salt("studio_obs_help").show(ui, |ui| {
+    egui::CollapsingHeader::new(egui::RichText::new("连接 OBS").strong()).id_salt("studio_obs_help").show(ui, |ui| {
         if obs_window {
-            ui.label(egui::RichText::new("The OBS window — the most responsive").strong());
-            step(ui, 1, "“Open the OBS window”, above.");
-            step(ui, 2, "In OBS: Window Capture, window “OpenG3 Studio”, capture method “Windows 10”.");
-            step(ui, 3, "Keep the window open: it may go behind others, but not be minimised.");
+            ui.label(egui::RichText::new("OBS 窗口——响应最快").strong());
+            step(ui, 1, "先点击上面的“打开 OBS 窗口”。");
+            step(ui, 2, "在 OBS 中：窗口采集，窗口选“OpenG3 Studio”，采集方式选“Windows 10”。");
+            step(ui, 3, "保持窗口打开：它可以被其它窗口盖住，但不要最小化。");
             small_note(
                 ui,
-                "The video and items are already assembled and decoded there: a few tens of milliseconds of delay \
-                 instead of about 1 s.",
+                "视频和元素已经在那里合成并解码好了：延迟只有几十毫秒，而不是约 1 秒。",
             );
             ui.add_space(12.0);
-            ui.label(egui::RichText::new("Media Source + Browser — the exact original stream").strong());
+            ui.label(egui::RichText::new("媒体源 + 浏览器 —— 完全原始的码流").strong());
         }
-        step(ui, 1, "The video: Media Source, untick “Local File”, input format mpegts, network buffering 0 MB, input:");
+        step(ui, 1, "视频：用媒体源，取消勾选“本地文件”，输入格式 mpegts，网络缓冲 0 MB，输入地址：");
         address(ui, &format!("tcp://127.0.0.1:{}", studio::VIDEO_PORT));
-        step(ui, 2, "Right-click the source › Transform › Fit to screen (as in the goggles). OBS can connect at any time, even in flight.");
-        step(ui, 3, "The items: Browser, width 1920, height 1080, above the video (transparent background), URL:");
+        step(ui, 2, "右键该来源 › 变换 › 适应屏幕（与眼镜里一致）。OBS 可以随时接入，飞行中也行。");
+        step(ui, 3, "元素：用浏览器源，宽 1920、高 1080，放在视频之上（透明背景），URL：");
         address(ui, &format!("http://127.0.0.1:{}", studio::OSD_PORT));
         small_note(
             ui,
-            "About 1 s of delay in OBS: its player decodes some twenty pictures ahead. OBS opened before the \
-             Studio: “Refresh” in the Browser's properties. Black video after a Studio stop: select the media \
-             source, then “Restart” under the preview.",
+            "OBS 里约有 1 秒延迟：它的播放器会提前解码二十来帧。如果 OBS 比 Studio 先打开：在浏览器源属性里点“刷新”。Studio 停止后视频变黑：选中该媒体源，再点预览下方的“重启”。",
         );
     });
 }
 
 /// The studio output panel: a Start button when stopped; while it runs, the
 /// picture's state, the drone's live figures and the OBS players, then Stop, the
-/// OBS window, a "Start picture" when the picture is damaged or players wait,
+/// OBS window, a "从完整画面开始" when the picture is damaged or players wait,
 /// and how to connect OBS. `stats` is the running output's figures (`None` when
 /// stopped); `can_start` enables Start (goggles connected with the mods);
 /// `obs_window` is whether the OBS window is open, `None` where this build has
@@ -1176,27 +1346,27 @@ pub fn studio_output_ui(
             let codec = s.codec.map(|c| format!("{} · ", c.name())).unwrap_or_default();
             let size = s.size.map(|(w, h)| format!("{w}×{h} · ")).unwrap_or_default();
             let lat = s.latency_ms.map(|ms| format!(" · {ms:.0} ms")).unwrap_or_default();
-            ui.label(egui::RichText::new(format!("{codec}{size}{:.0} img/s · {:.1} Mbit/s{lat}", s.fps, s.mbps)).monospace());
+            ui.label(egui::RichText::new(format!("{codec}{size}{:.0} 帧/秒 · {:.1} Mbit/s{lat}", s.fps, s.mbps)).monospace());
             ui.horizontal(|ui| {
-                ui.label(count(s.players, "player"));
+                ui.label(count(s.players, "个播放器"));
                 if s.waiting > 0 {
-                    ui.label(egui::RichText::new(format!("· {} waiting for a start picture", s.waiting)).color(AMBER))
+                    ui.label(egui::RichText::new(format!("· {} 个播放器在等待完整画面", s.waiting)).color(AMBER))
                         .on_hover_text(WAITING_TIP);
                 }
             });
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 let b = |text: &str| egui::Button::new(text).min_size(egui::vec2(0.0, 28.0));
-                if ui.add(b("Stop studio output")).clicked() {
+                if ui.add(b("停止 Studio 输出")).clicked() {
                     action = Some(StudioAction::Stop);
                 }
                 if let Some(open) = obs_window {
-                    let text = if open { "Close the OBS window" } else { "Open the OBS window" };
+                    let text = if open { "关闭 OBS 窗口" } else { "打开 OBS 窗口" };
                     if ui.add(b(text)).on_hover_text(OBS_TIP).clicked() {
                         action = Some(StudioAction::ObsWindow);
                     }
                 }
-                if (s.clean == Some(false) || s.waiting > 0) && ui.add(b("Start picture")).on_hover_text(RESYNC_TIP).clicked() {
+                if (s.clean == Some(false) || s.waiting > 0) && ui.add(b("从完整画面开始")).on_hover_text(RESYNC_TIP).clicked() {
                     action = Some(StudioAction::Resync);
                 }
             });
@@ -1204,12 +1374,12 @@ pub fn studio_output_ui(
             studio_obs_help(ui, obs_window.is_some());
         }
         None => {
-            if primary_button(ui, "Start studio output", can_start) {
+            if primary_button(ui, "启动 Studio 输出", can_start) {
                 action = Some(StudioAction::Start);
             }
             if !can_start {
                 ui.add_space(4.0);
-                note(ui, "Connect the goggles with the mods installed to start.");
+                note(ui, "请连接已安装 mod 的眼镜后再启动。");
             }
         }
     }
@@ -1218,7 +1388,7 @@ pub fn studio_output_ui(
 
 /// The app's updates, the same in both apps: a look for a newer release in the
 /// background (at most once a day), the footer's button, and the window that
-/// offers it — "Update now" downloads it, puts it in place and restarts the app
+/// offers it — "立即更新" downloads it, puts it in place and restarts the app
 /// with nothing else to do.
 #[cfg(feature = "update")]
 pub struct Updater {
@@ -1296,9 +1466,9 @@ impl Updater {
         let (newer, note) = {
             let st = self.state.lock().unwrap();
             let note = match &st.step {
-                UpdateStep::Checking => Some(("Checking…".to_owned(), GREY)),
-                UpdateStep::UpToDate => Some(("Up to date".to_owned(), GREEN)),
-                UpdateStep::CheckFailed(e) => Some((format!("No answer: {e}"), RED)),
+                UpdateStep::Checking => Some(("检查中…".to_owned(), GREY)),
+                UpdateStep::UpToDate => Some(("已是最新版本".to_owned(), GREEN)),
+                UpdateStep::CheckFailed(e) => Some((format!("无响应：{e}"), RED)),
                 _ => None,
             };
             (st.found.as_ref().map(|u| crate::shown_version(&u.version)), note)
@@ -1331,8 +1501,8 @@ impl Updater {
         });
     }
 
-    /// The window offering the newer release: its notes, then "Update now"
-    /// (download, swap, restart, by themselves), "Next time" or "Skip this
+    /// The window offering the newer release: its notes, then "立即更新"
+    /// (download, swap, restart, by themselves), "下次再说" or "Skip this
     /// version".
     fn window(&self, ctx: &egui::Context) {
         let (u, step) = {
@@ -1355,10 +1525,10 @@ impl Updater {
         let width = (ctx.content_rect().width() - 64.0).clamp(280.0, 440.0);
         let resp = egui::Modal::new(egui::Id::new("update")).show(ctx, |ui| {
             ui.set_width(width);
-            ui.heading("Update available");
+            ui.heading("有可用更新");
             ui.add_space(6.0);
             ui.label(format!(
-                "{name} {} is out — you have {}.",
+                "{name} {} 已发布——你当前是 {}。",
                 crate::shown_version(&u.version),
                 crate::shown_version(self.current)
             ));
@@ -1379,35 +1549,35 @@ impl Updater {
             ui.add_space(12.0);
             match &step {
                 UpdateStep::Downloading(p) => {
-                    ui.add(egui::ProgressBar::new(*p).text(format!("Downloading… {:.0}%", p * 100.0)));
+                    ui.add(egui::ProgressBar::new(*p).text(format!("正在下载… {:.0}%", p * 100.0)));
                 }
                 UpdateStep::Restarting => {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Starting the new version…");
+                        ui.label("正在启动新版本…");
                     });
                 }
                 UpdateStep::Failed(e) => {
-                    ui.colored_label(RED, format!("The update failed: {e}"));
-                    ui.hyperlink_to("Download it from the release page", &u.page);
+                    ui.colored_label(RED, format!("更新失败：{e}"));
+                    ui.hyperlink_to("从发行页面下载", &u.page);
                     ui.add_space(8.0);
                 }
                 _ => {}
             }
             if !working {
-                now = primary_button(ui, if u.asset.is_some() { "Update now" } else { "Open the release page" }, true);
+                now = primary_button(ui, if u.asset.is_some() { "立即更新" } else { "打开发行页面" }, true);
                 ui.add_space(4.0);
                 ui.columns(2, |cols| {
-                    later = secondary_button(&mut cols[0], "Next time", true);
-                    skip = secondary_button(&mut cols[1], "Skip this version", true);
+                    later = secondary_button(&mut cols[0], "下次再说", true);
+                    skip = secondary_button(&mut cols[1], "跳过此版本", true);
                 });
                 ui.add_space(6.0);
                 note(
                     ui,
                     if u.asset.is_some() {
-                        "The app closes, updates itself and opens again, in a few seconds."
+                        "应用会关闭、自我更新，然后在几秒后重新打开。"
                     } else {
-                        "On this system, the update comes from the release page."
+                        "在这个系统上，更新需要到发行页面下载。"
                     },
                 );
             }
@@ -1470,7 +1640,7 @@ pub enum FooterAction {
 /// The bottom bar: a warm Theme 3 gradient band (the header's, upside down) with
 /// the running version on the left and a small update button on the right —
 /// "Update to …" when `newer` was found (unless `can_update` is false), else
-/// "Check for updates" — with `note` (the last check's outcome) beside it.
+/// "检查更新" — with `note` (the last check's outcome) beside it.
 pub fn footer(
     ui: &mut egui::Ui,
     version: &str,
@@ -1491,20 +1661,20 @@ pub fn footer(
                     let (btn, enabled) = match newer {
                         Some(ver) => (
                             egui::Button::new(
-                                egui::RichText::new(format!("Update to {ver}")).size(12.0).color(Color32::from_rgb(8, 20, 18)).strong(),
+                                egui::RichText::new(format!("更新到 {ver}")).size(12.0).color(Color32::from_rgb(8, 20, 18)).strong(),
                             )
                             .fill(ACCENT),
                             can_update,
                         ),
                         None => (
-                            egui::Button::new(egui::RichText::new("Check for updates").size(12.0).color(TEXT))
+                            egui::Button::new(egui::RichText::new("检查更新").size(12.0).color(TEXT))
                                 .fill(INPUT)
                                 .stroke(egui::Stroke::new(1.0, STROKE)),
                             true,
                         ),
                     };
                     let resp = ui.add_enabled(enabled, btn.corner_radius(egui::CornerRadius::same(6)));
-                    if resp.on_disabled_hover_text("Once the goggles are done: updating restarts the app.").clicked() {
+                    if resp.on_disabled_hover_text("等眼镜上的操作完成后再更新：更新会重启应用。").clicked() {
                         action = Some(if newer.is_some() { FooterAction::Update } else { FooterAction::Check });
                     }
                     if let Some((text, color)) = note {

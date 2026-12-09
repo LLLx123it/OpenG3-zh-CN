@@ -123,11 +123,11 @@ impl MirrorWindow {
         if let Some(rx) = &self.capture {
             if let Ok(r) = rx.try_recv() {
                 self.capture = None;
-                self.capture_note = r.err().map(|e| (false, format!("Capture: {e}")));
+                self.capture_note = r.err().map(|e| (false, format!("采集：{e}")));
             }
         }
         let mut builder = egui::ViewportBuilder::default()
-            .with_title("OpenG3 · LiveView & Studio")
+            .with_title("OpenG3 · LiveView 与 Studio")
             .with_inner_size([1000.0, 640.0])
             .with_min_inner_size([560.0, 340.0]);
         if let Some(icon) = ui::app_icon() {
@@ -209,7 +209,7 @@ impl Drop for MirrorWindow {
     fn drop(&mut self) {
         // Closing the window stops the Studio capture so the goggles are not left
         // working for nothing: the tapped media server stops (DJI's own comes
-        // back), the Mods menu shows "Studio output" off again, and the Studio's
+        // back), the Mods menu shows "Studio 输出" off again, and the Studio's
         // OSD zones are cleared. Done on a detached thread (script_stop restarts
         // the media server, several seconds) so the UI does not freeze.
         let adb = self.adb.clone();
@@ -264,7 +264,7 @@ struct Did {
     studio_look: bool,
     /// open or close the OBS window
     obs: bool,
-    /// "Start picture"
+    /// "从完整画面开始"
     resync: bool,
 }
 
@@ -309,14 +309,9 @@ fn bar_frame() -> egui::Frame {
 
 // ------------------------------------------------------------------ top bar
 
-const LIVE_TIP: &str = "The goggles' screen here, with the whole OSD and the remote: to fly from the PC. \
-    Off, nothing is made or sent for it: the cable and the PC are left to the Studio. \
-    No effect on the goggles' own video.";
-const STUDIO_TIP: &str = "The drone's video, not re-encoded, and the items picked in its settings, for OBS. \
-    At start the goggles' video freezes half a second to begin on a clean picture: switch it on with the \
-    drone on the ground.";
-const STUDIO_LATENCY_TIP: &str = "Latency: from the goggles receiving the drone's video to its arrival on the \
-    PC. The drone-to-goggles part cannot be measured (DJI quotes 24 to 40 ms).";
+const LIVE_TIP: &str = "在这里显示眼镜的画面和完整 OSD，并可用遥控操作：方便在电脑上飞行。关闭后，不会为它生成或发送任何数据：线缆和电脑都留给 Studio。对眼镜自身的视频没有影响。";
+const STUDIO_TIP: &str = "无人机的原始视频（不重新编码），加上在其设置里挑选的元素，用于 OBS。启动时眼镜视频会冻结半秒，以便从完整画面开始：请在无人机处于地面时开启。";
+const STUDIO_LATENCY_TIP: &str = "延迟：从眼镜收到无人机视频，到它抵达电脑。无人机到眼镜这一段无法测量（大疆给出的数据是 24 到 40 ms）。";
 
 /// The two switches, each with its menu: the LiveView on the left, the Studio
 /// on the right with its figures.
@@ -330,10 +325,10 @@ fn top_bar(ctx: &egui::Context, v: &View, settings: &mut studio::Settings, did: 
                 // the LiveView needs the capture on the goggles
                 did.start_capture |= !v.live && v.stats.capture_off;
             }
-            let g = gear(ui, "LiveView settings");
+            let g = gear(ui, "LiveView 设置");
             menu(&g, egui::RectAlign::BOTTOM_START, |ui| live_menu(ui, v, did));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let g = gear(ui, "Studio settings");
+                let g = gear(ui, "Studio 设置");
                 menu(&g, egui::RectAlign::BOTTOM_END, |ui| studio_menu(ui, v, settings, did));
                 let on = v.studio.is_some();
                 if ui::switch(ui, on, "Studio").on_hover_text(STUDIO_TIP).clicked() {
@@ -360,7 +355,7 @@ fn studio_figures(ui: &mut egui::Ui, v: &View) {
     if let Some(st) = v.studio {
         let (c, state, about) = ui::studio_state(st);
         let codec = st.codec.map(|c| format!("{} · ", c.name())).unwrap_or_default();
-        let figs = format!("{codec}{}{} · {}", rate(st.fps, st.mbps), studio_latency(v), ui::count(st.players, "player"));
+        let figs = format!("{codec}{}{} · {}", rate(st.fps, st.mbps), studio_latency(v), ui::count(st.players, "个播放器"));
         let text = RichText::new(figs).monospace().size(12.0).color(TEXT);
         ui.add(egui::Label::new(text).truncate()).on_hover_text(format!("{state}: {about}\n\n{STUDIO_LATENCY_TIP}"));
         ui::status_dot(ui, c);
@@ -443,12 +438,12 @@ fn live_menu(ui: &mut egui::Ui, v: &View, did: &mut Did) {
     ui.set_width(330.0);
     heading(
         ui,
-        "LiveView max bitrate",
-        "Lower leaves more room for the Studio on the cable, at the cost of a less sharp picture in motion.",
+        "LiveView 最大码率",
+        "调低会给线缆上的 Studio 留出更多余量，代价是运动中画面不够锐利。",
     );
     ui.add_space(12.0);
     let labels: Vec<String> =
-        capture::LIVE_MBPS.iter().map(|&m| if m == 0 { "Max".to_owned() } else { m.to_string() }).collect();
+        capture::LIVE_MBPS.iter().map(|&m| if m == 0 { "最大".to_owned() } else { m.to_string() }).collect();
     let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
     let picked = capture::LIVE_MBPS.iter().position(|&m| m == v.live_mbps).unwrap_or(usize::MAX);
     ui.horizontal(|ui| {
@@ -458,9 +453,9 @@ fn live_menu(ui: &mut egui::Ui, v: &View, did: &mut Did) {
         ui.label("Mbit/s");
     });
     ui.add_space(6.0);
-    ui::small_note(ui, "Max: about 22 Mbit/s, DJI's ceiling.");
+    ui::small_note(ui, "最大约 22 Mbit/s，这是大疆的上限。");
     ui.add_space(4.0);
-    ui::small_note(ui, "A change freezes the LiveView about a second, without touching the goggles' video or the Studio.");
+    ui::small_note(ui, "更改会让 LiveView 冻结约一秒，但不会影响眼镜自身的视频，也不影响 Studio。");
 }
 
 /// The Studio's menu: its state, the items it sends and their colour, how to
@@ -476,13 +471,12 @@ fn studio_menu(ui: &mut egui::Ui, v: &View, settings: &mut studio::Settings, did
     egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
         heading(
             ui,
-            "Studio output",
-            "The drone's video as the goggles receive it, not re-encoded (over 60 Mbit/s armed), and as a \
-             layer only the items picked below. For OBS.",
+            "Studio 输出",
+            "无人机视频按眼镜收到的原样输出，不重新编码（解锁后超过 60 Mbit/s）；另加一层只含下方所挑元素的图层。用于 OBS。",
         );
         ui.add_space(12.0);
         inset(ui, |ui| studio_card(ui, v, did));
-        ui::section(ui, "ITEMS SENT");
+        ui::section(ui, "发送的元素");
         did.studio_look |= ui::studio_settings_ui(ui, settings);
         ui.add_space(14.0);
         ui::studio_obs_help(ui, true);
@@ -495,10 +489,10 @@ fn studio_card(ui: &mut egui::Ui, v: &View, did: &mut Did) {
     let Some(st) = v.studio else {
         ui.horizontal(|ui| {
             ui::status_dot(ui, if v.studio_error.is_some() { RED } else { GREY });
-            ui.add(egui::Label::new(RichText::new(v.studio_error.unwrap_or("Stopped")).strong()).wrap());
+            ui.add(egui::Label::new(RichText::new(v.studio_error.unwrap_or("已停止")).strong()).wrap());
         });
         if v.studio_error.is_none() {
-            ui.label("Switch on “Studio” at the top right, drone on the ground.");
+            ui.label("打开右上角的“Studio”，并让无人机处于地面。");
         }
         return;
     };
@@ -514,20 +508,20 @@ fn studio_card(ui: &mut egui::Ui, v: &View, did: &mut Did) {
     let figs = format!("{codec}{}{}{}", size_text(st.size), rate(st.fps, st.mbps), studio_latency(v));
     ui.label(RichText::new(figs).monospace()).on_hover_text(STUDIO_LATENCY_TIP);
     ui.horizontal(|ui| {
-        ui.label(ui::count(st.players, "player"));
+        ui.label(ui::count(st.players, "个播放器"));
         if st.waiting > 0 {
-            ui.label(RichText::new(format!("· {} waiting for a start picture", st.waiting)).color(AMBER))
+            ui.label(RichText::new(format!("· {} 个播放器在等待完整画面", st.waiting)).color(AMBER))
                 .on_hover_text(ui::WAITING_TIP);
         }
     });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         let b = |text| egui::Button::new(text).min_size(egui::vec2(0.0, 28.0));
-        let obs = if v.obs { "Close the OBS window" } else { "Open the OBS window" };
+        let obs = if v.obs { "关闭 OBS 窗口" } else { "打开 OBS 窗口" };
         if ui.add(b(obs)).on_hover_text(ui::OBS_TIP).clicked() {
             did.obs = true;
         }
-        if (st.clean == Some(false) || st.waiting > 0) && ui.add(b("Start picture")).on_hover_text(ui::RESYNC_TIP).clicked() {
+        if (st.clean == Some(false) || st.waiting > 0) && ui.add(b("从完整画面开始")).on_hover_text(ui::RESYNC_TIP).clicked() {
             did.resync = true;
         }
     });
@@ -543,14 +537,9 @@ const OK_KEY: egui::Vec2 = egui::vec2(64.0, 28.0);
 const OK_GAP: f32 = 8.0;
 const BAR_H: f32 = 30.0;
 
-const LIVE_HELP: &str = "LiveView: the goggles' screen as you see it here. Display latency: from the \
-    goggles' encoder handing the picture out to its display here (USB, decoding, window). Encoding, \
-    before that, cannot be measured and is not counted.";
-const DRONE_HELP: &str = "Drone: the video the drone actually sends, counted as it arrives in the goggles \
-    (what the Studio receives): its codec (per the encoding format set on the drone), resolution, \
-    pictures per second, bitrate. Latency, while the Studio runs: from the goggles receiving it to its \
-    arrival on the PC. The drone-to-goggles part cannot be measured (DJI quotes 24 to 40 ms).";
-const REMOTE_TIP: &str = "The goggles' remote. Keyboard: arrows, Enter = OK, Backspace or Escape = Back.";
+const LIVE_HELP: &str = "LiveView：你在这里看到的眼镜屏幕。显示延迟：从眼镜的编码器交出画面，到它在这里显示出来（USB、解码、窗口）。在此之前编码的耗时无法测量，也未计入。";
+const DRONE_HELP: &str = "无人机：无人机真正发出的视频，按它抵达眼镜时计算（也就是 Studio 收到的内容）：编码格式（取决于无人机上设置的编码方式）、分辨率、帧率、码率。延迟只在 Studio 运行时显示：从眼镜收到它，到它抵达电脑。无人机到眼镜这一段无法测量（大疆给出的数据是 24 到 40 ms）。";
+const REMOTE_TIP: &str = "眼镜的遥控按键。键盘：方向键，回车 = 确定，退格或 Esc = 返回。";
 
 /// The remote (with the LiveView on), "Start the capture" when needed, and the
 /// figures on the right.
@@ -567,10 +556,10 @@ fn bottom_bar(ctx: &egui::Context, v: &View, did: &mut Did) {
                 ui.allocate_ui_with_layout(egui::vec2(OK_KEY.x, DPAD_H), egui::Layout::top_down(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.y = OK_GAP;
                     ui.add_space((DPAD_H - 2.0 * OK_KEY.y - OK_GAP) / 2.0);
-                    if ui.add(egui::Button::new(RichText::new("OK").strong()).min_size(OK_KEY)).on_hover_text(REMOTE_TIP).clicked() {
+                    if ui.add(egui::Button::new(RichText::new("确定").strong()).min_size(OK_KEY)).on_hover_text(REMOTE_TIP).clicked() {
                         did.keys.push(Key::Ok);
                     }
-                    if ui.add(egui::Button::new("Back").min_size(OK_KEY)).on_hover_text(REMOTE_TIP).clicked() {
+                    if ui.add(egui::Button::new("返回").min_size(OK_KEY)).on_hover_text(REMOTE_TIP).clicked() {
                         did.keys.push(Key::Back);
                     }
                 });
@@ -580,18 +569,17 @@ fn bottom_bar(ctx: &egui::Context, v: &View, did: &mut Did) {
             if v.capturing {
                 ui.allocate_ui_with_layout(egui::vec2(220.0, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.spinner();
-                    ui.label(RichText::new("Starting the capture…").color(AMBER));
+                    ui.label(RichText::new("正在开始采集…").color(AMBER));
                 });
             } else if v.stats.capture_off {
                 ui.allocate_ui_with_layout(egui::vec2(250.0, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let b = egui::Button::new(RichText::new("Start the capture (on the ground)").color(Color32::from_rgb(0x20, 0x14, 0x06)).strong())
+                    let b = egui::Button::new(RichText::new("开始采集（需在地面）").color(Color32::from_rgb(0x20, 0x14, 0x06)).strong())
                         .fill(ACCENT)
                         .min_size(egui::vec2(0.0, BAR_H));
                     if ui
                         .add(b)
                         .on_hover_text(
-                            "Restarts the goggles' video server with OpenG3's capture. The goggles' video stops \
-                             for a few seconds: drone on the ground only.",
+                            "用 OpenG3 的采集重启眼镜的视频服务。眼镜视频会中断几秒：只能在无人机处于地面时进行。",
                         )
                         .clicked()
                     {
@@ -625,7 +613,7 @@ fn size_text(s: Option<(usize, usize)>) -> String {
 /// " 60 img/s · 15.8 Mbit/s": figures padded to a fixed width (the text is
 /// monospace), so a line keeps its width when a value gains a digit.
 fn rate(fps: f32, mbps: f32) -> String {
-    format!("{fps:>3.0} img/s · {mbps:>4.1} Mbit/s")
+    format!("{fps:>3.0} 帧/秒 · {mbps:>4.1} Mbit/s")
 }
 
 /// " ·  38 ms" (or nothing), padded like `rate`.
@@ -661,7 +649,7 @@ fn figures(v: &View) -> egui::text::LayoutJob {
     if let Some(d) = s.drone {
         let codec = d.codec.map(|c| format!("{} · ", c.name())).unwrap_or_default();
         let figs = format!("{codec}{}{}{}", size_text(d.size), rate(d.fps, d.mbps), latency_text(d.latency_ms));
-        figures_line(&mut job, "Drone", &figs, 11.5, TEXT);
+        figures_line(&mut job, "无人机", &figs, 11.5, TEXT);
     }
     job
 }
@@ -681,15 +669,14 @@ fn screen(ctx: &egui::Context, v: &View) {
             }
             (true, None) => {
                 let status = if v.stats.status == LIVE { "" } else { v.stats.status.as_str() };
-                empty(ui, rect, false, "Waiting for the picture", status, v.stats.hint.as_deref());
+                empty(ui, rect, false, "等待画面", status, v.stats.hint.as_deref());
             }
             (false, _) => empty(
                 ui,
                 rect,
                 true,
-                "LiveView off",
-                "Switch on “LiveView” at the top left to see the goggles' screen here and fly from the PC. \
-                 Off, the whole cable is left to the Studio.",
+                "LiveView 已关闭",
+                "打开左上角的“LiveView”，就能在这里看到眼镜屏幕并在电脑上飞行。关闭时，整条线缆都留给 Studio。",
                 v.stats.hint.as_deref(),
             ),
         }
@@ -796,11 +783,11 @@ mod tests {
 
     #[test]
     fn figures_keep_their_width() {
-        assert_eq!(rate(60.0, 15.8), " 60 img/s · 15.8 Mbit/s");
-        assert_eq!(rate(9.0, 8.04), "  9 img/s ·  8.0 Mbit/s");
+        assert_eq!(rate(60.0, 15.8), " 60 帧/秒 · 15.8 Mbit/s");
+        assert_eq!(rate(9.0, 8.04), "  9 帧/秒 ·  8.0 Mbit/s");
         assert_eq!(latency_text(Some(38.2)), " ·  38 ms");
         assert_eq!(latency_text(None), "");
-        assert_eq!((ui::count(0, "player"), ui::count(1, "player"), ui::count(2, "player")), ("0 players".into(), "1 player".into(), "2 players".into()));
+        assert_eq!((ui::count(0, "个播放器"), ui::count(1, "个播放器"), ui::count(2, "个播放器")), ("0 个播放器".into(), "1 个播放器".into(), "2 个播放器".into()));
         assert_eq!(size_text(Some((1832, 1032))), "1832×1032 · ");
     }
 }

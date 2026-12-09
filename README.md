@@ -2,6 +2,12 @@
 
 <img src="docs/media/hero.webp" alt="OpenG3 — the open-source modding platform for the DJI Goggles 3" width="100%">
 
+### 本仓库是 [LeZed97/OpenG3](https://github.com/LeZed97/OpenG3) 的中文派生版 · Chinese derivative of LeZed97/OpenG3
+
+原始项目、全部核心功能与技术方案均由 **LeZed97** 开发 —— 原仓库：<https://github.com/LeZed97/OpenG3>
+**特别感谢原作者的开源与分享（Many thanks to LeZed97 for open-sourcing this project）。**
+本仓库只做界面汉化与若干功能增强：改动清单见 [CHANGES.zh-CN.md](CHANGES.zh-CN.md)，中文文档见 [README.zh-CN.md](README.zh-CN.md)，许可证沿用上游 **AGPL-3.0**。
+
 <br><br>
 
 <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-FF9628?style=for-the-badge&labelColor=1B1924"></a>

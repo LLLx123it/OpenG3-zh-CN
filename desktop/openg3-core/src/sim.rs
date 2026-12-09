@@ -226,7 +226,7 @@ unsafe fn encoder_list(flags: MFT_ENUM_FLAG) -> Result<Vec<Encoder>, String> {
             let mut name = if act.GetString(&MFT_FRIENDLY_NAME_Attribute, &mut name, Some(&mut len)).is_ok() {
                 String::from_utf16_lossy(&name[..len as usize])
             } else {
-                "H.264 encoder".into()
+                "H.264 编码器".into()
             };
             if !hardware {
                 name += " (software, on the processor)";
@@ -242,7 +242,7 @@ unsafe fn encoder_list(flags: MFT_ENUM_FLAG) -> Result<Vec<Encoder>, String> {
 pub(crate) unsafe fn device_on(luid: u64) -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
     let mut adapter: Option<IDXGIAdapter1> = None;
     if luid != 0 {
-        let f: IDXGIFactory1 = CreateDXGIFactory1().map_err(|e| err("graphics adapters", e))?;
+        let f: IDXGIFactory1 = CreateDXGIFactory1().map_err(|e| err("显卡适配器", e))?;
         let mut i = 0;
         while let Ok(a) = f.EnumAdapters1(i) {
             if let Ok(d) = a.GetDesc1() {
@@ -268,8 +268,8 @@ pub(crate) unsafe fn device_on(luid: u64) -> Result<(ID3D11Device, ID3D11DeviceC
         None,
         Some(&mut ctx),
     )
-    .map_err(|e| err("graphics card", e))?;
-    let (dev, ctx) = (dev.ok_or("no graphics device")?, ctx.ok_or("no graphics device")?);
+    .map_err(|e| err("显卡", e))?;
+    let (dev, ctx) = (dev.ok_or("没有显卡设备")?, ctx.ok_or("没有显卡设备")?);
     // the encoder uses the device from its own threads
     if let Ok(mt) = ctx.cast::<ID3D11Multithread>() {
         let _ = mt.SetMultithreadProtected(true);
@@ -382,14 +382,14 @@ pub(crate) struct Capture {
 impl Capture {
     pub(crate) unsafe fn new(dev: &ID3D11Device, hwnd: isize) -> Result<Self, String> {
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
-            .map_err(|e| err("window capture", e))?;
+            .map_err(|e| err("窗口采集", e))?;
         let item: GraphicsCaptureItem =
-            interop.CreateForWindow(HWND(hwnd as *mut _)).map_err(|e| err("window to capture", e))?;
+            interop.CreateForWindow(HWND(hwnd as *mut _)).map_err(|e| err("待采集窗口", e))?;
         let dxgi: IDXGIDevice = dev.cast().map_err(|e| err("capture", e))?;
         let d3d: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dxgi)
             .and_then(|i| i.cast())
             .map_err(|e| err("capture", e))?;
-        let size = item.Size().map_err(|e| err("window size", e))?;
+        let size = item.Size().map_err(|e| err("窗口尺寸", e))?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)
             .map_err(|e| err("capture", e))?;
         let session = pool.CreateCaptureSession(&item).map_err(|e| err("capture", e))?;
@@ -466,8 +466,8 @@ impl Fit {
             outs.push((texture(dev, size.0, size.1, format, D3D11_BIND_RENDER_TARGET)?, None));
         }
         Ok(Self {
-            vdev: dev.cast().map_err(|e| err("video processor", e))?,
-            vctx: ctx.cast().map_err(|e| err("video processor", e))?,
+            vdev: dev.cast().map_err(|e| err("视频处理器", e))?,
+            vctx: ctx.cast().map_err(|e| err("视频处理器", e))?,
             ctx: ctx.clone(),
             dev: dev.clone(),
             size,
@@ -500,8 +500,8 @@ impl Fit {
             OutputHeight: self.size.1,
             Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
         };
-        let en = self.vdev.CreateVideoProcessorEnumerator(&desc).map_err(|e| err("video processor", e))?;
-        let vp = self.vdev.CreateVideoProcessor(&en, 0).map_err(|e| err("video processor", e))?;
+        let en = self.vdev.CreateVideoProcessorEnumerator(&desc).map_err(|e| err("视频处理器", e))?;
+        let vp = self.vdev.CreateVideoProcessor(&en, 0).map_err(|e| err("视频处理器", e))?;
         let copy = texture(&self.dev, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET)?;
         let ivd = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
             FourCC: 0,
@@ -509,14 +509,14 @@ impl Fit {
             Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 { Texture2D: D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: 0 } },
         };
         let mut iv = None;
-        self.vdev.CreateVideoProcessorInputView(&copy, &en, &ivd, Some(&mut iv)).map_err(|e| err("video processor", e))?;
+        self.vdev.CreateVideoProcessorInputView(&copy, &en, &ivd, Some(&mut iv)).map_err(|e| err("视频处理器", e))?;
         let ovd = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
             ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
             Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 { Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 } },
         };
         for (t, v) in self.outs.iter_mut() {
             let mut ov = None;
-            self.vdev.CreateVideoProcessorOutputView(&*t, &en, &ovd, Some(&mut ov)).map_err(|e| err("video processor", e))?;
+            self.vdev.CreateVideoProcessorOutputView(&*t, &en, &ovd, Some(&mut ov)).map_err(|e| err("视频处理器", e))?;
             *v = ov;
         }
         // the window's shape kept: centred, black bars
@@ -582,7 +582,7 @@ unsafe fn open_encoder(act: &IMFActivate, mgr: Option<&IMFDXGIDeviceManager>, fp
     if let Some(mgr) = mgr {
         let attrs = attrs.map_err(|e| err("encoder (attributes)", e))?;
         attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1).map_err(|e| err("encoder (async)", e))?;
-        mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, mgr.as_raw() as usize).map_err(|e| err("encoder on the card", e))?;
+        mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, mgr.as_raw() as usize).map_err(|e| err("显卡编码器", e))?;
     }
     // rate control before the types: some encoders (AMD's) only take it then
     if let Ok(api) = mft.cast::<ICodecAPI>() {
@@ -696,7 +696,7 @@ impl Streamer {
         }
         if !ready {
             let _ = adb.shell(&format!("echo x > {VST_CMD}"), 10);
-            return Err("the goggles did not start the receiver — are the mods running?".into());
+            return Err("眼镜没有启动接收端——mod 在运行吗？".into());
         }
         // 2. transport: a goggles-side nc bridge pours the socket into the
         //    FIFO (the shell's stdin truncates a long stream); adb forward
@@ -723,7 +723,7 @@ impl Streamer {
             e
         };
         let sock = std::net::TcpStream::connect(("127.0.0.1", SIM_PORT))
-            .map_err(|e| fail(&adb, format!("mirroring tunnel connection: {e}")))?;
+            .map_err(|e| fail(&adb, format!("投屏隧道连接失败：{e}")))?;
         let _ = sock.set_nodelay(true);
         // goggles that stop reading (a receiver gone) end the stream instead of
         // holding its worker in a send for good — and whoever waits on it
@@ -767,7 +767,7 @@ impl Streamer {
             Err(_) => {
                 running.store(false, Ordering::Relaxed);
                 let _ = sock_handle.shutdown(std::net::Shutdown::Both);
-                return Err(fail(&adb, "the graphics card is not responding".into()));
+                return Err(fail(&adb, "显卡没有响应".into()));
             }
         }
         Ok(Self { running, stats, handle: Some(handle), sock: sock_handle, adb })
@@ -821,9 +821,9 @@ impl Pipeline {
         let mgr = if enc.hardware {
             let mut token = 0u32;
             let mut mgr = None;
-            MFCreateDXGIDeviceManager(&mut token, &mut mgr).map_err(|e| err("graphics card", e))?;
-            let mgr = mgr.ok_or("no Direct3D manager")?;
-            mgr.ResetDevice(&dev, token).map_err(|e| err("graphics card", e))?;
+            MFCreateDXGIDeviceManager(&mut token, &mut mgr).map_err(|e| err("显卡", e))?;
+            let mgr = mgr.ok_or("没有 Direct3D 管理器")?;
+            mgr.ResetDevice(&dev, token).map_err(|e| err("显卡", e))?;
             Some(mgr)
         } else {
             None
@@ -836,7 +836,7 @@ impl Pipeline {
                 break fit.convert(&tex, w, h, fps)?;
             }
             if t0.elapsed() > Duration::from_secs(3) {
-                return Err("the window gives no picture (minimized?)".into());
+                return Err("窗口没有画面（是否已最小化？）".into());
             }
             thread::sleep(Duration::from_millis(10));
         };
@@ -921,7 +921,7 @@ unsafe fn stream(
         }
     }
     let Some((Pipeline { _dev, _mgr, mut cap, mut fit, mut last, mft, to_memory }, name)) = opened else {
-        return Err(if failures.is_empty() { "no H.264 encoder on this PC".into() } else { failures.join(" ; ") });
+        return Err(if failures.is_empty() { "这台电脑上没有可用的 H.264 编码器".into() } else { failures.join(" ; ") });
     };
     stats.lock().unwrap().skipped = failures.join(" ; ");
     // a card's encoder says what it wants in its events; the software one has
@@ -1019,7 +1019,7 @@ unsafe fn stream(
             sock.write_all(&(au.len() as u32).to_le_bytes())
                 .and_then(|_| sock.write_all(&seq.to_le_bytes()))
                 .and_then(|_| sock.write_all(&au))
-                .map_err(|_| "stream interrupted (receiver closed?)".to_string())?;
+                .map_err(|_| "码流中断（接收端已关闭？）".to_string())?;
             sent += 1;
             bytes += 8 + au.len() as u64;
         }

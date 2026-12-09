@@ -91,6 +91,13 @@ pub static FONTS: &[(&str, &[u8])] = &[
     ("RussoOne.ttf", include_bytes!("../../../assets/fonts/RussoOne.ttf")),
 ];
 
+/// A glyph supplement, pushed to the goggles but not offered as a menu font: it
+/// holds only the characters DJI's own font has no glyph for (the Chinese menu
+/// needs 壁/纸 for "壁纸" and a few more), so mod_theme fills those gaps and
+/// leaves every other glyph to DJI's font. Never selectable, never a whole font.
+pub static GLYPH_FILL: &[(&str, &[u8])] =
+    &[("OpenG3CJK.ttf", include_bytes!("../../../assets/fonts/OpenG3CJK.ttf"))];
+
 /// Name shown for a theme (its `name` file).
 pub fn display_name(t: &Builtin) -> String {
     t.files
@@ -164,7 +171,7 @@ pub fn build(files: &[(&str, &[u8])]) -> Result<Vec<Item>, String> {
 /// content).
 pub fn library() -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut out = Vec::new();
-    for (name, data) in FONTS {
+    for (name, data) in FONTS.iter().chain(GLYPH_FILL.iter()) {
         out.push((format!("{}/{name}", openg3_core::mods::FONT_LIB), data.to_vec()));
     }
     for (lib, themes) in [(MENU_LIB, MENU_THEMES), (OSD_LIB, OSD_THEMES)] {

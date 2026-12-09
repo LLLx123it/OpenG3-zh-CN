@@ -17,38 +17,38 @@
 use crate::adb::Adb;
 
 /// One option of a setting: (value stored on the goggles, label shown). The
-/// value "" is the goggles' own look ("DJI") or "Off".
+/// value "" is the goggles' own look ("DJI") or "关闭".
 pub type Opt = (&'static str, &'static str);
 
-pub const WALLPAPER: &[Opt] = &[("", "DJI"), ("custom", "Custom")];
+pub const WALLPAPER: &[Opt] = &[("", "DJI"), ("custom", "自定义")];
 /// The built-in menu themes (the installer's library, `assets/themes/menu`).
 pub const MENU_THEMES: &[Opt] = &[
     ("", "DJI"),
-    ("fpv", "Night"),
-    ("theme1", "Theme 1"),
-    ("theme2", "Theme 2"),
-    ("theme3", "Theme 3"),
-    ("theme4", "Theme 4"),
+    ("fpv", "夜间"),
+    ("theme1", "主题 1"),
+    ("theme2", "主题 2"),
+    ("theme3", "主题 3"),
+    ("theme4", "主题 4"),
 ];
 /// The built-in OSD themes (`assets/themes/osd`).
 pub const OSD_THEMES: &[Opt] =
-    &[("", "DJI"), ("theme1", "Theme 1"), ("theme2", "Theme 2"), ("theme3", "Theme 3"), ("theme4", "Theme 4")];
-pub const CURVE: &[Opt] = &[("", "Off"), ("1", "Light"), ("2", "Strong")];
+    &[("", "DJI"), ("theme1", "主题 1"), ("theme2", "主题 2"), ("theme3", "主题 3"), ("theme4", "主题 4")];
+pub const CURVE: &[Opt] = &[("", "关闭"), ("1", "轻度"), ("2", "强烈")];
 /// Font colours, as the RRGGBB the mods recolour DJI's white text to.
 pub const COLOURS: &[Opt] = &[
     ("", "DJI"),
-    ("FFD400", "Yellow"),
-    ("FF9500", "Orange"),
-    ("FF3B30", "Red"),
-    ("FF5FD2", "Pink"),
-    ("AA55FF", "Purple"),
-    ("3D9BFF", "Blue"),
-    ("00E5FF", "Cyan"),
-    ("2BE38F", "Green"),
-    ("B6FF00", "Lime"),
+    ("FFD400", "黄色"),
+    ("FF9500", "橙色"),
+    ("FF3B30", "红色"),
+    ("FF5FD2", "粉色"),
+    ("AA55FF", "紫色"),
+    ("3D9BFF", "蓝色"),
+    ("00E5FF", "青色"),
+    ("2BE38F", "绿色"),
+    ("B6FF00", "黄绿"),
 ];
-pub const OVERLAY: &[Opt] = &[("", "Off"), ("camera", "Camera"), ("pc", "PC mirroring")];
-pub const OTG: &[Opt] = &[("", "Off"), ("on", "On")];
+pub const OVERLAY: &[Opt] = &[("", "关闭"), ("camera", "摄像头"), ("pc", "电脑投屏")];
+pub const OTG: &[Opt] = &[("", "关闭"), ("on", "开")];
 
 /// The goggles' font library (filled by the installer): a font choice is the
 /// name of a file in it.
@@ -202,7 +202,7 @@ impl Settings {
 /// apply it.
 pub fn apply(adb: &Adb, w: Which, value: &str) -> Result<(), String> {
     if !valid_value(value) {
-        return Err(format!("invalid value: {value}"));
+        return Err(format!("无效的值：{value}"));
     }
     let p = w.path();
     let dir = p.rsplit_once('/').map_or("/", |(d, _)| d);
@@ -217,7 +217,7 @@ pub fn apply(adb: &Adb, w: Which, value: &str) -> Result<(), String> {
     crate::provision::ensure_permissive(adb, &|_| {})?;
     let out = adb.shell(&format!("{set}{reload}"), 15)?;
     if out.contains("can't create") || out.contains("Permission denied") {
-        return Err(format!("the goggles refused the change: {}", out.trim()));
+        return Err(format!("眼镜拒绝了这次修改：{}", out.trim()));
     }
     Ok(())
 }

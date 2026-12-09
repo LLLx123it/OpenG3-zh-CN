@@ -30,7 +30,9 @@ echo "built $OUT/openg3_loader.so"
 
 # mod_control: the "Mods" page in the goggles' Settings menu, and the agent that
 # runs the simulator, RealView and OTG commands (no libc, freestanding).
-"$CLANG" --target=$TARGET -shared -fPIC -O2 -fno-builtin -nostdlib -fuse-ld=lld \
+# -O1, not -O2: with this NDK/lld the -O2 link drops/zeroes parts of the merged
+# string table (menu labels come out empty), -O1 keeps every literal intact.
+"$CLANG" --target=$TARGET -shared -fPIC -O1 -fno-builtin -nostdlib -fuse-ld=lld \
     -I"$INC" -Wl,-soname,mod_control.so -o "$OUT/mod_control.so" mods/control/mod.c
 echo "built $OUT/mod_control.so"
 

@@ -103,7 +103,7 @@ impl Streamer {
             e
         };
         let sock = std::net::TcpStream::connect(("127.0.0.1", OVL_PORT))
-            .map_err(|e| fail(&adb, format!("overlay tunnel connection: {e}")))?;
+            .map_err(|e| fail(&adb, format!("叠加画面隧道连接失败：{e}")))?;
         let _ = sock.set_nodelay(true);
         // goggles that stop reading (a receiver gone) end the stream instead of
         // holding its worker in a send for good — and whoever waits on it
@@ -147,7 +147,7 @@ impl Streamer {
             Err(_) => {
                 running.store(false, Ordering::Relaxed);
                 let _ = sock_handle.shutdown(std::net::Shutdown::Both);
-                return Err(fail(&adb, "the window gives no picture (minimized?)".into()));
+                return Err(fail(&adb, "窗口没有画面（是否已最小化？）".into()));
             }
         }
         Ok(Self { running, stats, handle: Some(handle), sock: sock_handle, adb })
@@ -196,8 +196,8 @@ unsafe fn readback(dev: &ID3D11Device) -> Result<ID3D11Texture2D, String> {
         MiscFlags: 0,
     };
     let mut t = None;
-    dev.CreateTexture2D(&desc, None, Some(&mut t)).map_err(|e| crate::sim::err("readback texture", e))?;
-    t.ok_or_else(|| "readback texture".to_string())
+    dev.CreateTexture2D(&desc, None, Some(&mut t)).map_err(|e| crate::sim::err("回读纹理", e))?;
+    t.ok_or_else(|| "回读纹理".to_string())
 }
 
 /// Whether a picture arriving `now` may go, the stream paced to FPS_CAP on
@@ -256,7 +256,7 @@ fn header(w: u16, h: u16, seq: u32) -> [u8; 8] {
 fn send_picture(sock: &mut std::net::TcpStream, seq: u32, yuv: &[u8]) -> Result<(), String> {
     sock.write_all(&header(SEND_W as u16 | I420_FLAG, SEND_H as u16, seq))
         .and_then(|_| sock.write_all(yuv))
-        .map_err(|_| "stream interrupted (overlay closed?)".to_string())
+        .map_err(|_| "码流中断（叠加画面已关闭？）".to_string())
 }
 
 /// The latency probe's square (white or black) into an I420 picture's top left.
@@ -300,7 +300,7 @@ unsafe fn stream(
             return Ok(());
         }
         if t0.elapsed() > Duration::from_secs(3) {
-            return Err("the window gives no picture (minimized?)".into());
+            return Err("窗口没有画面（是否已最小化？）".into());
         }
         thread::sleep(Duration::from_millis(10));
     }
@@ -431,7 +431,7 @@ mod tests {
         // back to RGB the way the overlay mod does (overlay.c, pc_upscale_i420)
         let (uu, vv) = (u - 128, v - 128);
         let (r, g, b) = (y + ((359 * vv) >> 8), y - ((88 * uu + 183 * vv) >> 8), y + ((454 * uu) >> 8));
-        assert!(r >= 250 && g <= 5 && b <= 5, "red came back as {r},{g},{b}");
+        assert!(r >= 250 && g <= 5 && b <= 5, "红色回读为 {r},{g},{b}");
     }
 
     #[test]

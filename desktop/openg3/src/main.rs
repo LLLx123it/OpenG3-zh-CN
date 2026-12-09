@@ -32,12 +32,7 @@ const RED: egui::Color32 = egui::Color32::from_rgb(0xFF, 0x5A, 0x4D);
 const GREEN: egui::Color32 = egui::Color32::from_rgb(0x3F, 0xC7, 0x6A);
 /// What a PC→goggles stream's figures are, on hover (full screen and overlay).
 #[cfg(feature = "media")]
-const FIGURES_TIP: &str = "Pictures sent a second, the stream's rate, and the latency: from Windows drawing \
-     the window to the goggles' screen showing it. That one is measured through the LiveView, which sees the \
-     goggles' screen: every 30 s while it is open, a small square in the top-left corner of the mirrored \
-     picture turns black and white for 4 s, and the LiveView times each change (its own capture encodes the \
-     screen first, so the figure errs a few milliseconds high, never low). Until then, the latency shown is \
-     up to where the goggles take the picture in (their decoder, or the interface for the overlay).";
+const FIGURES_TIP: &str = "每秒发送的画面数、码流速率，以及延迟：从 Windows 画出窗口，到眼镜屏幕把它显示出来。其中到屏幕的延迟是借助 LiveView 测的，因为 LiveView 能看到眼镜屏幕：它打开时每 30 秒在该画面左上角让一个小方块黑白翻转一次并持续 4 秒，由 LiveView 记录每次变化的时间（LiveView 自己的采集要先编码画面，所以这个数值可能偏高几毫秒，绝不会偏低）。在完成测量之前，显示的延迟只到眼镜接收画面的那一步（眼镜的解码器，叠加画面则是界面）。";
 /// How often the latency to the goggles' screen is measured again while the
 /// LiveView shows that screen.
 #[cfg(feature = "media")]
@@ -45,8 +40,9 @@ const REMEASURE: Duration = Duration::from_secs(30);
 
 fn main() -> eframe::Result<()> {
     // Headless install commands (no window): `openg3 install-mods` / `install-studio`.
-    if let Some(cmd) = std::env::args().nth(1) {
-        std::process::exit(run_cli(&cmd));
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.len() > 1 {
+        std::process::exit(run_cli(&argv[1], &argv[2..]));
     }
     let mut viewport = egui::ViewportBuilder::default()
         // wide enough for the Menu and OSD settings side by side
@@ -67,11 +63,47 @@ fn main() -> eframe::Result<()> {
 }
 
 /// Run a headless command and return its process exit code.
-fn run_cli(cmd: &str) -> i32 {
+fn run_cli(cmd: &str, rest: &[String]) -> i32 {
     let adb = Arc::new(Adb::new(adb::bundled()));
     adb.start_server();
     let log = |m: String| println!("{m}");
     match cmd {
+        // Any picture -> a 1920x1080 cover-cropped JPEG written to the goggles'
+        // SD card, so the "壁纸" row can pick it (DJI stretches whatever it gets
+        // into the background box, so the ratio has to be right beforehand).
+        "sd-wallpaper" => {
+            if rest.is_empty() {
+                eprintln!("usage: openg3 sd-wallpaper <图片> [更多图片…]");
+                return 2;
+            }
+            let mut bad = 0;
+            for p in rest {
+                let src = std::path::Path::new(p);
+                let stem = src
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "wallpaper".to_string());
+                let name = format!("{stem}.jpg");
+                match wallpaper::convert(src).and_then(|jpeg| install::push_sd_wallpaper(&adb, &jpeg, &name).map(|d| (d, jpeg.len()))) {
+                    Ok((dest, n)) => println!("已写入 {dest}（1920×1080，{n} 字节）"),
+                    Err(e) => {
+                        eprintln!("error: {p}: {e}");
+                        bad = 1;
+                    }
+                }
+            }
+            bad
+        }
+        "sd-sync" => match install::sync_sd_wallpapers(&adb, &log) {
+            Ok(n) => {
+                println!("SD 卡壁纸已裁剪 {n} 张");
+                0
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                1
+            }
+        },
         "install-mods" => match install::install_mods(&adb, &log) {
             Ok(()) => 0,
             Err(e) => {
@@ -144,7 +176,7 @@ fn run_cli(cmd: &str) -> i32 {
         },
         other => {
             eprintln!("unknown command: {other}");
-            eprintln!("usage: openg3 [install-mods|start-mods|stop-mods|install-persist|reinstall-persist|remove-persist|reboot|install-studio|switch-adb|install-winusb]");
+            eprintln!("usage: openg3 [install-mods|start-mods|stop-mods|install-persist|reinstall-persist|remove-persist|reboot|install-studio|switch-adb|install-winusb|sd-wallpaper <图片…>]");
             2
         }
     }
@@ -182,7 +214,7 @@ impl Job {
         title: Option<&'static str>,
         work: impl FnOnce(&dyn Fn(String), &dyn Fn(f32)) -> Result<(), String> + Send + 'static,
     ) -> Self {
-        let status = Arc::new(Mutex::new("Working…".to_string()));
+        let status = Arc::new(Mutex::new("处理中…".to_string()));
         let progress = Arc::new(Mutex::new(0.0f32));
         let result = Arc::new(Mutex::new(None));
         let (s, p, r, c) = (status.clone(), progress.clone(), result.clone(), ctx);
@@ -215,14 +247,27 @@ impl Job {
     }
 }
 
-/// What the settings thread brings back: the mods' settings, and the previews of
-/// DJI's wallpaper and the custom one.
-type SettingsRead = (mods::Settings, Option<egui::ColorImage>, Option<egui::ColorImage>);
+/// What the settings thread brings back: the mods' settings, the previews of
+/// DJI's wallpaper and the custom one, every picture of the SD card (name and
+/// preview), and the card picture in use.
+type SettingsRead = (
+    mods::Settings,
+    Option<egui::ColorImage>,
+    Option<egui::ColorImage>,
+    Vec<(String, Option<egui::ColorImage>)>,
+    String,
+);
+
+/// A card picture the app is asking about: a new name for it, or permission to
+/// delete it.
+enum SdDialog {
+    Rename { path: String, name: String },
+    Delete { path: String },
+}
 
 /// The goggles action waiting for the user's confirmation.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Confirm {
-    Install,
+enum Confirm {    Install,
     /// a clean re-push of every mod over already-installed mods (keeps settings)
     Reinstall,
     Uninstall,
@@ -244,6 +289,8 @@ struct MainApp {
     mod_settings: mods::Settings,
     settings_loaded: bool,
     settings_rx: Option<std::sync::mpsc::Receiver<SettingsRead>>,
+    /// a card picture waiting for a new name or a delete confirmation
+    sd_dialog: Option<SdDialog>,
     /// the two wallpapers' previews, read from the goggles with the settings
     wallpapers: ui::WallpaperThumbs,
     /// the running job is a wallpaper import (its status shows by the
@@ -320,6 +367,21 @@ impl MainApp {
         ui::add_preview_fonts(&ctx, theme::FONTS);
         let adb = Arc::new(Adb::new(adb::bundled()));
         adb.start_server();
+        // 后台把眼镜 SD 卡上的图片按 1920×1080 裁好（存到卡的 .openG3 隐藏目录），
+        // 这样「壁纸」列表里可以直接用卡上照片的原名，不会被 DJI 拉伸变形。
+        {
+            let adb = adb.clone();
+            std::thread::spawn(move || loop {
+                if adb
+                    .shell("ls /mnt/media_rw/sdcard0/OpenG3 >/dev/null 2>&1 && echo ok", 8)
+                    .map(|o| o.contains("ok"))
+                    .unwrap_or(false)
+                {
+                    let _ = install::sync_sd_wallpapers(&adb, &|_| {});
+                }
+                std::thread::sleep(Duration::from_secs(6));
+            });
+        }
         Self {
             updater: ui::Updater::start(&ctx, openg3_core::update::App::Main, env!("CARGO_PKG_VERSION")),
             poller: Poller::start(ctx),
@@ -333,6 +395,7 @@ impl MainApp {
             mod_settings: mods::Settings::default(),
             settings_loaded: false,
             settings_rx: None,
+            sd_dialog: None,
             wallpapers: ui::WallpaperThumbs::default(),
             importing: false,
             import_note: None,
@@ -378,7 +441,7 @@ impl MainApp {
         self.job = None;
         if std::mem::take(&mut self.switching) {
             self.switch_error = res.err().map(|e| {
-                if self.auto_switch.failed() { format!("{e} — trying again in a few seconds…") } else { e }
+                if self.auto_switch.failed() { format!("{e} —— 几秒后重试…") } else { e }
             });
             return;
         }
@@ -388,12 +451,12 @@ impl MainApp {
         }
         if std::mem::take(&mut self.importing) {
             self.import_note = Some(match res {
-                Ok(()) => (true, "Custom wallpaper installed.".into()),
-                Err(e) => (false, format!("Wallpaper: {e}")),
+                Ok(()) => (true, "壁纸已更新。".into()),
+                Err(e) => (false, format!("壁纸：{e}")),
             });
         } else {
             self.note = Some(match res {
-                Ok(()) => (true, "Done.".into()),
+                Ok(()) => (true, "完成。".into()),
                 Err(e) => (false, e),
             });
         }
@@ -436,7 +499,7 @@ impl MainApp {
                     ui.label(s);
                 });
             } else if let Some(e) = &self.switch_error {
-                ui.colored_label(RED, format!("ADB mode: {e}"));
+                ui.colored_label(RED, format!("ADB 模式：{e}"));
             } else if let Some((ok, msg)) = &self.note {
                 ui.colored_label(if *ok { GREEN } else { RED }, msg);
             }
@@ -456,16 +519,16 @@ impl MainApp {
         let can_install = adb && idle;
         let can_remove = adb && (persistent || traces) && idle;
         let (install_label, install_action) = if persistent {
-            ("Reinstall mods", Confirm::Reinstall)
+            ("重新安装 mod", Confirm::Reinstall)
         } else {
-            ("Install mods + persistence", Confirm::Install)
+            ("安装 mod 并启用开机持久化", Confirm::Install)
         };
         ui.columns(2, |cols| {
             // both ask first: each one changes the goggles and reboots them
             if ui::primary_button(&mut cols[0], install_label, can_install) {
                 self.confirm = Some(install_action);
             }
-            if ui::danger_button(&mut cols[1], "Uninstall, clean & reboot", can_remove) {
+            if ui::danger_button(&mut cols[1], "卸载、清理并重启", can_remove) {
                 self.confirm = Some(Confirm::Uninstall);
             }
         });
@@ -480,11 +543,11 @@ impl MainApp {
         } else if snap.usb == usb::Mode::Absent {
             ui::note(ui, ui::CABLE_NOTE);
         } else if !adb {
-            ui::note(ui, "Connect the goggles in ADB mode to install or remove the mods.");
+            ui::note(ui, "请以 ADB 模式连接眼镜，以安装或移除 mod。");
         } else if persistent || traces {
-            ui::note(ui, "Uninstall removes every OpenG3 file and reboots the goggles clean, without the mods.");
+            ui::note(ui, "卸载会删除眼镜上所有 OpenG3 文件，然后干净重启，不再带 mod。");
         } else {
-            ui::note(ui, "Installs the interface mods with boot persistence, then reboots the goggles to bring them up (reversible).");
+            ui::note(ui, "安装带开机持久化的界面 mod，然后重启眼镜使其生效（可撤销）。");
         }
     }
 
@@ -550,12 +613,12 @@ impl MainApp {
     #[cfg(feature = "media")]
     fn figures(&self, st: &sim::SimStats, to: &str) -> String {
         let latency = match (self.display_probe.state(), st.e2e_ms) {
-            ((_, Some(ms)), _) => format!(" · {ms:.0} ms to the screen"),
-            ((true, None), _) => " · measuring the latency…".into(),
-            (_, Some(ms)) => format!(" · {ms:.0} ms to {to}"),
+            ((_, Some(ms)), _) => format!(" · {ms:.0} ms 到屏幕"),
+            ((true, None), _) => " · 正在测量延迟…".into(),
+            (_, Some(ms)) => format!(" · {ms:.0} ms 到{to}"),
             _ => String::new(),
         };
-        format!("Mirroring · {:.0} img/s · {:.1} Mbit/s{latency}", st.fps, st.mbps)
+        format!("投屏 · {:.0} 帧/秒 · {:.1} Mbit/s{latency}", st.fps, st.mbps)
     }
 
     /// No figure to the goggles' screen yet, and no LiveView to measure one.
@@ -628,6 +691,78 @@ impl MainApp {
         }
     }
 
+    /// The rename / delete dialog for a card picture.
+    fn sd_dialog_window(&mut self, ctx: &egui::Context) {
+        let Some(mut dlg) = self.sd_dialog.take() else { return };
+        let (mut cancelled, mut confirmed) = (false, false);
+        match &mut dlg {
+            SdDialog::Rename { path, name } => {
+                let file = path.rsplit('/').next().unwrap_or("").to_string();
+                egui::Window::new("重命名壁纸")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                    .show(ctx, |ui| {
+                        ui.label(format!("卡上的图片：{file}"));
+                        ui.add_space(6.0);
+                        let r = ui.add(egui::TextEdit::singleline(name).desired_width(280.0));
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if ui.button("确定").clicked() || enter {
+                                confirmed = true;
+                            }
+                            if ui.button("取消").clicked() {
+                                cancelled = true;
+                            }
+                        });
+                    });
+            }
+            SdDialog::Delete { path } => {
+                let file = path.rsplit('/').next().unwrap_or("").to_string();
+                egui::Window::new("删除壁纸")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                    .show(ctx, |ui| {
+                        ui.label(format!("从 SD 卡删除「{file}」？"));
+                        ui::note(ui, "原图和裁好的副本都会删掉，不能撤销。");
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui::danger_button(ui, "删除", true) {
+                                confirmed = true;
+                            }
+                            if ui.button("取消").clicked() {
+                                cancelled = true;
+                            }
+                        });
+                    });
+            }
+        }
+        if cancelled || !confirmed {
+            if !cancelled {
+                self.sd_dialog = Some(dlg);
+            }
+            return;
+        }
+        let (path, new_name) = match dlg {
+            SdDialog::Rename { path, name } => (path, Some(name)),
+            SdDialog::Delete { path } => (path, None),
+        };
+        if self.job.is_some() {
+            // an install is running: ask again next click
+            return;
+        }
+        let adb = self.adb.clone();
+        self.import_note = None;
+        self.importing = true;
+        self.job = Some(Job::spawn(ctx.clone(), move |log| match &new_name {
+            Some(n) => install::rename_sd_wallpaper(&adb, &path, n, log),
+            None => install::delete_sd_wallpaper(&adb, &path, log),
+        }));
+        self.settings_loaded = false;
+    }
+
     /// The installed mods' settings, read from the device (once, in the
     /// background), in the order and groups of the goggles' own Mods page. A
     /// change is written back and applied live.
@@ -636,19 +771,31 @@ impl MainApp {
             // read again after the next reconnection or install
             self.settings_loaded = false;
             ui::note(ui, if snap.adb_ready() {
-                "Install the mods first — their settings appear here."
+                "请先安装 mod——它们的设置会显示在这里。"
             } else {
-                "Connect the goggles in ADB mode to configure the mods."
+                "请以 ADB 模式连接眼镜以配置 mod。"
             });
             return;
         }
         if let Some(rx) = &self.settings_rx {
-            if let Ok((s, dji, custom)) = rx.try_recv() {
+            if let Ok((s, dji, custom, sd, sd_sel)) = rx.try_recv() {
                 self.mod_settings = s;
                 let tex = |name: &str, img: Option<egui::ColorImage>| {
                     img.map(|i| ui.ctx().load_texture(name, i, egui::TextureOptions::LINEAR))
                 };
-                self.wallpapers = ui::WallpaperThumbs { dji: tex("wallpaper_dji", dji), custom: tex("wallpaper_custom", custom) };
+                self.wallpapers = ui::WallpaperThumbs {
+                    dji: tex("wallpaper_dji", dji),
+                    custom: tex("wallpaper_custom", custom),
+                    sd: sd
+                        .into_iter()
+                        .map(|(name, img)| ui::SdWallpaper {
+                            tex: tex(&format!("sd_wallpaper_{name}"), img),
+                            name,
+                        })
+                        .collect(),
+                    sd_selected: sd_sel,
+                    sd_pending: false,
+                };
                 self.settings_loaded = true;
                 self.settings_rx = None;
             }
@@ -661,7 +808,13 @@ impl MainApp {
                 let s = mods::Settings::read(&adb).unwrap_or_default();
                 let (dji, custom) = install::read_wallpapers(&adb);
                 let preview = |j: Option<Vec<u8>>| j.as_deref().and_then(wallpaper::preview);
-                let _ = tx.send((s, preview(dji), preview(custom)));
+                // the card's pictures: a preview each, from the cropped copies
+                let sd = install::read_sd_wallpapers(&adb)
+                    .into_iter()
+                    .map(|(name, jpeg)| (name, preview(jpeg)))
+                    .collect();
+                let sd_sel = install::read_sd_selection(&adb);
+                let _ = tx.send((s, preview(dji), preview(custom), sd, sd_sel));
                 ctx.request_repaint();
             });
             self.settings_rx = Some(rx);
@@ -669,7 +822,7 @@ impl MainApp {
         if !self.settings_loaded {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Reading settings…");
+                ui.label("正在读取设置…");
             });
             ui.ctx().request_repaint_after(Duration::from_millis(200));
             return;
@@ -681,13 +834,13 @@ impl MainApp {
         #[cfg(feature = "media")]
         {
             self.overlay_pick.status = if self.sim.is_some() || self.sim_rx.is_some() {
-                Some("Stop full-screen PC Mirroring first — they cannot run together.".into())
+                Some("请先停止全屏电脑投屏——两者不能同时运行。".into())
             } else if self.overlay_rx.is_some() {
-                Some("Starting the mirroring…".into())
+                Some("正在启动投屏…".into())
             } else if let Some(s) = &self.overlay {
-                Some(self.figures(&s.stats(), "the interface"))
+                Some(self.figures(&s.stats(), "界面"))
             } else if self.overlay_pick.pick.is_none() && self.mod_settings.get(mods::Which::Overlay) == "pc" {
-                Some("Pick a PC window to mirror into the corner.".into())
+                Some("选择一个要投到角落的电脑窗口。".into())
             } else {
                 None
             };
@@ -701,7 +854,7 @@ impl MainApp {
             let on = self.overlay.is_some();
             self.overlay_pick.tip = on.then(|| FIGURES_TIP.to_string());
             self.overlay_pick.note = (on && self.no_screen_latency())
-                .then(|| "Open LiveView & Studio to see the latency to the goggles' screen: it is measured on its own.".into());
+                .then(|| "打开 LiveView 与 Studio 就能看到到眼镜屏幕的延迟：它会自行测量。".into());
         }
 
         let action = ui::mod_settings_ui(ui, &mut self.mod_settings, &self.wallpapers, &mut self.overlay_pick);
@@ -720,7 +873,7 @@ impl MainApp {
         #[cfg(feature = "media")]
         if let Some(e) = &self.overlay_note {
             ui.add_space(4.0);
-            ui.colored_label(RED, format!("Overlay: {e}"));
+            ui.colored_label(RED, format!("叠加画面：{e}"));
         }
         match action {
             Some(ui::ModAction::Set(which, value)) => {
@@ -735,17 +888,61 @@ impl MainApp {
             }
             Some(ui::ModAction::ImportWallpaper) if self.job.is_none() => {
                 let picked = rfd::FileDialog::new()
-                    .set_title("Custom wallpaper for the goggles")
-                    .add_filter("Pictures", &["jpg", "jpeg", "png", "bmp", "webp"])
+                    .set_title("用于眼镜的自定义壁纸")
+                    .add_filter("图片", &["jpg", "jpeg", "png", "bmp", "webp"])
                     .pick_file();
                 if let Some(path) = picked {
                     let adb = self.adb.clone();
                     self.import_note = None;
                     self.importing = true;
                     self.job = Some(Job::spawn(ui.ctx().clone(), move |log| {
-                        log("Preparing the wallpaper (1920×1080)…".into());
+                        log("正在处理壁纸（1920×1080）…".into());
                         let jpeg = wallpaper::convert(&path)?;
                         install::set_wallpaper(&adb, &jpeg, log)
+                    }));
+                }
+            }
+            Some(ui::ModAction::SetSdWallpaper(path)) if self.job.is_none() => {
+                let adb = self.adb.clone();
+                self.import_note = None;
+                self.importing = true;
+                self.job = Some(Job::spawn(ui.ctx().clone(), move |log| {
+                    log("正在切换壁纸…".into());
+                    install::set_sd_wallpaper(&adb, &path, log)
+                }));
+                // the mods reload the background; read the selection back
+                self.settings_loaded = false;
+            }
+            Some(ui::ModAction::RenameSdWallpaper(path)) => {
+                let name = path.rsplit('/').next().unwrap_or("").to_string();
+                self.sd_dialog = Some(SdDialog::Rename { path, name });
+            }
+            Some(ui::ModAction::DeleteSdWallpaper(path)) => {
+                self.sd_dialog = Some(SdDialog::Delete { path });
+            }
+            Some(ui::ModAction::ImportSdWallpaper) if self.job.is_none() => {
+                let picked = rfd::FileDialog::new()
+                    .set_title("存到眼镜 SD 卡的壁纸（1920×1080）")
+                    .add_filter("图片", &["jpg", "jpeg", "png", "bmp", "webp"])
+                    .pick_files();
+                if let Some(paths) = picked {
+                    let adb = self.adb.clone();
+                    self.import_note = None;
+                    self.importing = true;
+                    self.job = Some(Job::spawn(ui.ctx().clone(), move |log| {
+                        let mut done = Vec::new();
+                        for path in &paths {
+                            let stem = path
+                                .file_stem()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "wallpaper".to_string());
+                            log(format!("正在处理 {stem}（1920×1080）…"));
+                            let name = format!("{stem}.jpg");
+                            let jpeg = wallpaper::convert(path)?;
+                            done.push(install::push_sd_wallpaper(&adb, &jpeg, &name)?);
+                        }
+                        log(format!("已存到 SD 卡 {} 张：在眼镜的「壁纸」里选", done.len()));
+                        Ok(())
                     }));
                 }
             }
@@ -758,7 +955,7 @@ impl MainApp {
                 ui.label(s);
             });
         } else if let Some(e) = self.apply_error.lock().unwrap().take() {
-            self.import_note = Some((false, format!("Setting not applied: {e}")));
+            self.import_note = Some((false, format!("设置未生效：{e}")));
             ui.ctx().request_repaint();
         } else if let Some((ok, msg)) = &self.import_note {
             ui.colored_label(if *ok { GREEN } else { RED }, msg);
@@ -770,34 +967,32 @@ impl MainApp {
     fn live_section(&mut self, ui: &mut egui::Ui, connected: bool, studio_on: bool, ctx: &egui::Context) {
         ui::note(
             ui,
-            "The goggles' screen with their remote, to fly from the PC, and the Studio output to OBS: the \
-             drone's video, not re-encoded, with the OSD items you pick.",
+            "眼镜的画面和它的遥控按键，可以在电脑上飞行；还有给 OBS 的 Studio 输出：无人机原始视频（不重新编码），叠上你挑选的 OSD 元素。",
         );
         ui.add_space(4.0);
         ui::note(
             ui,
-            "The drone's transmission bitrate is throttled until it is armed or in flight: the full rate \
-             (over 60 Mbit/s) only kicks in once the drone is armed.",
+            "无人机未解锁或未飞行时，图传码率是被压制的：只有解锁后才会跑满（超过 60 Mbit/s）。",
         );
         ui.add_space(8.0);
         let window_open = self.mirror.is_some();
         if window_open {
-            if ui::secondary_button(ui, "Close LiveView & Studio", true) {
+            if ui::secondary_button(ui, "关闭 LiveView 与 Studio", true) {
                 self.mirror = None;
             }
-        } else if ui::primary_button(ui, "Open LiveView & Studio", connected) {
+        } else if ui::primary_button(ui, "打开 LiveView 与 Studio", connected) {
             self.open_mirror(ctx);
         }
         if !connected && !window_open {
             ui.add_space(4.0);
-            ui::note(ui, "Connect the goggles in ADB mode to open it.");
+            ui::note(ui, "请以 ADB 模式连接眼镜后再打开。");
         }
 
         // the Studio capture on the goggles (the tapped media server). It turns
         // on with the window and off when it closes; this switches it by hand.
         ui.add_space(8.0);
         let mut on = studio_on || window_open;
-        let resp = ui.add_enabled(connected && !window_open, egui::Checkbox::new(&mut on, "Studio capture running on the goggles"));
+        let resp = ui.add_enabled(connected && !window_open, egui::Checkbox::new(&mut on, "眼镜上正在运行 Studio 采集"));
         if resp.changed() {
             let adb = self.adb.clone();
             std::thread::spawn(move || {
@@ -807,9 +1002,7 @@ impl MainApp {
         }
         ui::note(
             ui,
-            "Feeds LiveView and the Studio output to OBS. It turns on by itself while the window above is open \
-             and off when you close it, to free the goggles — switch it here to keep it for OBS without the \
-             window. The goggles' video blips for a few seconds (on the ground) each time it starts or stops.",
+            "为 LiveView 和给 OBS 的 Studio 输出提供画面。上面的窗口打开时它会自动开启，关闭窗口时自动停止，以释放眼镜资源——如果你想让 OBS 在没有窗口时也能用，就在这里手动打开。它每次启动或停止时，眼镜视频会中断几秒（需在地面）。",
         );
     }
 
@@ -819,17 +1012,12 @@ impl MainApp {
     fn sim_section(&mut self, ui: &mut egui::Ui, connected: bool, studio_on: bool, ctx: &egui::Context) {
         ui::note(
             ui,
-            "Mirror a PC window into the goggles, full screen at up to 100 img/s (the goggles' refresh rate) — \
-             for a flight simulator, for instance. Encoded on your graphics card, or on the processor where it \
-             has no encoder. The goggles' screen follows your PC screen's: 100 Hz from a 90 Hz screen up, else \
-             60 Hz.",
+            "把一个电脑窗口投到眼镜里，全屏最高 100 帧/秒（即眼镜的刷新率）——例如用来玩飞行模拟器。画面在你的显卡上编码，显卡没有编码器时用处理器。眼镜屏幕会跟随电脑屏幕：电脑为 90 Hz 及以上时用 100 Hz，否则 60 Hz。",
         );
         ui.add_space(4.0);
         ui::note(
             ui,
-            "For the best result, run the simulator windowed, at 1920×1080, with its frame rate capped at \
-             the goggles' rate (100 or 60 fps, shown once mirroring): each frame then shows exactly once, never \
-             scaled, and none is drawn for nothing.",
+            "想要效果最好，请让模拟器以窗口模式运行、分辨率 1920×1080，并把帧率限制在眼镜的刷新率（100 或 60 fps，投屏开始后会显示出来）：这样每一帧都正好显示一次，不做缩放，也不会白画。",
         );
         ui.add_space(8.0);
 
@@ -855,10 +1043,10 @@ impl MainApp {
                 // the latency that matters is to the goggles' screen, measured
                 // through the LiveView (their decoder's echo stops where it
                 // takes a picture in)
-                ui::figures(ui, self.figures(&st, "their decoder"), FIGURES_TIP);
-                let mut setup = format!("{} · goggles at {} Hz", st.encoder, st.goggles_hz);
+                ui::figures(ui, self.figures(&st, "其解码器"), FIGURES_TIP);
+                let mut setup = format!("{} · 眼镜 {} Hz", st.encoder, st.goggles_hz);
                 if !st.skipped.is_empty() {
-                    setup += &format!(" · skipped: {}", st.skipped);
+                    setup += &format!(" · 跳过：{}", st.skipped);
                 }
                 ui::note(ui, setup);
                 // the LiveView's capture, if not running yet, restarts the
@@ -867,16 +1055,14 @@ impl MainApp {
                     ui::note(
                         ui,
                         if studio_on {
-                            "Open LiveView & Studio to see the latency to the goggles' screen: it is measured on its own."
+                            "打开 LiveView 与 Studio 就能看到到眼镜屏幕的延迟：它会自行测量。"
                         } else {
-                            "To see the latency to the goggles' screen, open LiveView & Studio before starting the \
-                             mirroring (it is then measured on its own): its capture restarts the goggles' video, \
-                             which would cut the mirroring."
+                            "要想看到到眼镜屏幕的延迟，请在开始投屏之前先打开 LiveView 与 Studio（这样它会自行测量）：它的采集会重启眼镜的视频，而这会打断投屏。"
                         },
                     );
                 }
                 ui.add_space(6.0);
-                if ui::secondary_button(ui, "Stop mirroring", true) {
+                if ui::secondary_button(ui, "停止投屏", true) {
                     if let Some(s) = self.sim.take() {
                         self.stop_stream(s);
                     }
@@ -887,7 +1073,7 @@ impl MainApp {
         } else if self.sim_rx.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Starting the mirroring…");
+                ui.label("正在启动投屏…");
             });
             ctx.request_repaint_after(Duration::from_millis(200));
         } else {
@@ -899,7 +1085,7 @@ impl MainApp {
             let current = pick.and_then(|h| windows.iter().find(|w| w.hwnd == h)).map(|w| w.title.clone());
             let mut open = false;
             egui::ComboBox::from_id_salt("sim_window")
-                .selected_text(current.unwrap_or_else(|| "Pick a window…".into()))
+                .selected_text(current.unwrap_or_else(|| "选择窗口…".into()))
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     open = true;
@@ -926,7 +1112,7 @@ impl MainApp {
                 ctx.request_repaint_after(Duration::from_millis(300));
             }
             let can = connected && self.sim_pick.is_some() && !stopping;
-            if ui::primary_button(ui, "Start mirroring", can) {
+            if ui::primary_button(ui, "开始投屏", can) {
                 if let Some(hwnd) = self.sim_pick {
                     // the overlay and the full screen never stream together (the
                     // overlay's tunnel is its own: no need to wait for its stop)
@@ -950,7 +1136,7 @@ impl MainApp {
             }
             if !connected {
                 ui.add_space(4.0);
-                ui::note(ui, "Connect the goggles in ADB mode (mods installed) to mirror a window.");
+                ui::note(ui, "请以 ADB 模式连接已安装 mod 的眼镜，以便投屏一个窗口。");
             }
         }
 
@@ -996,13 +1182,13 @@ impl eframe::App for MainApp {
                     {
                         let connected = snap.state.as_deref() == Some("device");
                         let studio_on = snap.studio();
-                        ui::card(ui, "LiveView & Studio", |ui| self.live_section(ui, connected, studio_on, &rctx));
+                        ui::card(ui, "LiveView 与 Studio", |ui| self.live_section(ui, connected, studio_on, &rctx));
                         ui.add_space(10.0);
-                        ui::card(ui, "PC Mirroring", |ui| self.sim_section(ui, connected, studio_on, &rctx));
+                        ui::card(ui, "电脑投屏", |ui| self.sim_section(ui, connected, studio_on, &rctx));
                         ui.add_space(10.0);
                     }
 
-                    ui::card(ui, "Mod settings", |ui| self.settings_section(ui, &snap));
+                    ui::card(ui, "Mod 设置", |ui| self.settings_section(ui, &snap));
                     ui.add_space(6.0);
                 });
             });
@@ -1016,6 +1202,7 @@ impl eframe::App for MainApp {
             }
         }
 
+        self.sd_dialog_window(ctx);
         // Closing the app with that window open stops the capture it started
         // first, as closing the window does (the goggles would keep it running
         // otherwise), then closes — at the latest after 15 s, should the
@@ -1039,7 +1226,7 @@ impl eframe::App for MainApp {
                         .show(ctx, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spinner();
-                                ui.label("Stopping the capture on the goggles…");
+                                ui.label("正在停止眼镜上的采集…");
                             });
                         });
                     ctx.request_repaint_after(Duration::from_millis(200));
@@ -1053,24 +1240,19 @@ impl eframe::App for MainApp {
         if let Some(what) = self.confirm {
             let (title, body, action) = match what {
                 Confirm::Install => (
-                    "Install the mods?",
-                    "This installs OpenG3's interface mods on the goggles with boot persistence, then reboots \
-                     them to bring the mods up. They come back in normal mode and the app switches them to ADB \
-                     on its own. You can uninstall at any time.",
-                    "Install & reboot",
+                    "安装 mod？",
+                    "这会在眼镜上安装 OpenG3 的界面 mod 并启用开机持久化，然后重启眼镜让 mod 生效。重启后眼镜回到普通模式，应用会自动把它切到 ADB。你随时可以卸载。",
+                    "安装并重启",
                 ),
                 Confirm::Reinstall => (
-                    "Reinstall the mods?",
-                    "This cleanly re-pushes every OpenG3 mod file over the mods already on the goggles (handy if \
-                     something looks off or after an app update), then reboots. Your settings and wallpaper are \
-                     kept.",
-                    "Reinstall & reboot",
+                    "重新安装 mod？",
+                    "这会把每一个 OpenG3 mod 文件干净地重新推送到眼镜上（在出现问题或应用更新之后很有用），然后重启。你的设置和壁纸会保留。",
+                    "重新安装并重启",
                 ),
                 Confirm::Uninstall => (
-                    "Uninstall the mods?",
-                    "This removes every OpenG3 file from the goggles, restores the stock GPS library, and \
-                     reboots to a clean, unmodified device. The goggles will come back in normal mode.",
-                    "Uninstall, clean & reboot",
+                    "卸载 mod？",
+                    "这会删除眼镜上所有 OpenG3 文件，恢复原厂 GPS 库，然后重启到干净、未被修改的设备状态。眼镜重启后会回到普通模式。",
+                    "卸载、清理并重启",
                 ),
             };
             let (mut go, mut cancel) = (false, false);
@@ -1081,7 +1263,7 @@ impl eframe::App for MainApp {
                 ui::note(ui, body);
                 ui.add_space(14.0);
                 ui.columns(2, |cols| {
-                    cancel = ui::secondary_button(&mut cols[0], "Cancel", true);
+                    cancel = ui::secondary_button(&mut cols[0], "取消", true);
                     go = match what {
                         Confirm::Install | Confirm::Reinstall => ui::primary_button(&mut cols[1], action, true),
                         Confirm::Uninstall => ui::danger_button(&mut cols[1], action, true),
@@ -1093,10 +1275,10 @@ impl eframe::App for MainApp {
                 let adb = self.adb.clone();
                 self.note = None;
                 self.job = Some(match what {
-                    Confirm::Install => Job::spawn_progress(rctx.clone(), "Installing", move |log, progress| {
+                    Confirm::Install => Job::spawn_progress(rctx.clone(), "正在安装", move |log, progress| {
                         install::install_and_reboot(&adb, log, true, progress)
                     }),
-                    Confirm::Reinstall => Job::spawn_progress(rctx.clone(), "Installing", move |log, progress| {
+                    Confirm::Reinstall => Job::spawn_progress(rctx.clone(), "正在安装", move |log, progress| {
                         install::install_and_reboot(&adb, log, false, progress)
                     }),
                     Confirm::Uninstall => Job::spawn(rctx.clone(), move |log| install::wipe_and_reboot(&adb, log)),

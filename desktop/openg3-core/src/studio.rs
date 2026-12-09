@@ -33,25 +33,29 @@ use crate::h264::{codec_of, is_key, Codec};
 
 /// One OSD item: its zone of the interface (x, y, w, h).
 pub struct Item {
+    /// The item's id, as saved in `studio_osd.txt`: never translated, or an
+    /// existing pick would no longer be recognised.
     pub name: &'static str,
+    /// The name shown in the interface (the app is in Chinese).
+    pub label: &'static str,
     pub zone: [u16; 4],
 }
 
 /// DJI's OSD layout on the Goggles 3 (firmware 01.00.1600), bottom row first.
 /// Zones are generous: a value can grow ("H 120m").
 pub const ITEMS: &[Item] = &[
-    Item { name: "Speed", zone: [462, 930, 150, 42] },
-    Item { name: "Distance", zone: [428, 972, 180, 52] },
-    Item { name: "Vertical speed", zone: [268, 930, 150, 42] },
-    Item { name: "Height", zone: [232, 972, 180, 52] },
-    Item { name: "Flight mode", zone: [118, 928, 104, 94] },
-    Item { name: "Drone battery & flight time", zone: [1152, 966, 232, 56] },
-    Item { name: "Radio signal", zone: [1384, 960, 80, 62] },
-    Item { name: "Radio bitrate", zone: [1464, 956, 70, 66] },
-    Item { name: "GPS", zone: [1534, 962, 72, 60] },
-    Item { name: "Goggles battery", zone: [1620, 966, 168, 56] },
-    Item { name: "Viewfinder", zone: [930, 510, 60, 60] },
-    Item { name: "Messages", zone: [1296, 700, 504, 226] },
+    Item { name: "Speed", label: "速度", zone: [462, 930, 150, 42] },
+    Item { name: "Distance", label: "距离", zone: [428, 972, 180, 52] },
+    Item { name: "Vertical speed", label: "垂直速度", zone: [268, 930, 150, 42] },
+    Item { name: "Height", label: "高度", zone: [232, 972, 180, 52] },
+    Item { name: "Flight mode", label: "飞行模式", zone: [118, 928, 104, 94] },
+    Item { name: "Drone battery & flight time", label: "无人机电量与飞行时间", zone: [1152, 966, 232, 56] },
+    Item { name: "Radio signal", label: "图传信号", zone: [1384, 960, 80, 62] },
+    Item { name: "Radio bitrate", label: "图传码率", zone: [1464, 956, 70, 66] },
+    Item { name: "GPS", label: "GPS", zone: [1534, 962, 72, 60] },
+    Item { name: "Goggles battery", label: "眼镜电量", zone: [1620, 966, 168, 56] },
+    Item { name: "Viewfinder", label: "取景框", zone: [930, 510, 60, 60] },
+    Item { name: "Messages", label: "提示消息", zone: [1296, 700, 504, 226] },
 ];
 
 /// Studio video output: the drone's native stream, for OBS (`Media Source`,
@@ -64,6 +68,8 @@ pub const OSD_PORT: u16 = 9101;
 /// The drone's transmission figures (size, pictures per second, bitrate) — an
 /// item of OpenG3's own, not a zone of the interface.
 pub const STATS_NAME: &str = "Transmission stats";
+/// The same item's name in the interface.
+pub const STATS_LABEL: &str = "传输参数";
 /// Where the figures are shown, interface pixels (top left: the goggles draw
 /// nothing there), and their size.
 pub const STATS_AT: (f32, f32) = (48.0, 36.0);
@@ -258,7 +264,7 @@ impl Output {
         }
         let layer = Arc::new((Mutex::new(Layer { look, zones: Vec::new(), version: 0, stats: None }), Condvar::new()));
         let closed = Arc::new(AtomicBool::new(false));
-        let l = TcpListener::bind(("127.0.0.1", OSD_PORT)).map_err(|e| format!("OSD layer 127.0.0.1:{OSD_PORT}: {e}"))?;
+        let l = TcpListener::bind(("127.0.0.1", OSD_PORT)).map_err(|e| format!("OSD 图层 127.0.0.1:{OSD_PORT}: {e}"))?;
         l.set_nonblocking(true).map_err(|e| e.to_string())?;
         {
             let (layer, closed) = (layer.clone(), closed.clone());
@@ -285,7 +291,7 @@ impl Output {
             codec: Mutex::new(None),
             renumber: Mutex::new(Default::default()),
             latency_ms: Mutex::new(None),
-            status: Mutex::new("waiting for the drone's video…".into()),
+            status: Mutex::new("等待无人机视频…".into()),
             frames: AtomicU32::new(0),
             #[cfg(all(feature = "mirror", windows))]
             decoding,
@@ -584,7 +590,7 @@ fn join_players(
                     dec = Some(d);
                     None
                 }
-                Err(e) => Some(format!("drone's {} video not decoded here ({e}): OBS still gets it", c.name())),
+                Err(e) => Some(format!("无人机的 {} 视频在此未解码（{e}）：OBS 仍能收到", c.name())),
             };
         }
         // nothing to do before the stream's first parameter sets
@@ -628,7 +634,7 @@ fn join_players(
                 },
             );
             if let Some(e) = d.fallback.take() {
-                *decoding.lock().unwrap() = Some(format!("decoding the drone's video: {e}"));
+                *decoding.lock().unwrap() = Some(format!("正在解码无人机视频：{e}"));
             }
         }
         let mut v = video.lock().unwrap();
@@ -753,10 +759,10 @@ fn first_picture(adb: &Adb, output: &Output, stop: &AtomicBool) {
         return;
     }
     if output.frames.load(Ordering::Relaxed) == 0 {
-        output.set_status("no video from the drone: switch it on. It will start clean as soon as the goggles receive it.");
+        output.set_status("没有收到无人机视频：请开机。眼镜一旦收到，它就会从干净画面开始。");
         return;
     }
-    output.set_status("start picture: goggles' video frozen half a second…");
+    output.set_status("从完整画面开始：眼镜画面会冻结半秒…");
     if let Err(e) = crate::capture::resync(adb) {
         output.set_status(&e);
     }

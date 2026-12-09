@@ -82,7 +82,11 @@ typedef void *(*dlopen_fn_t)(const char *file, int flags);
 typedef struct { void *obj; void *get; void *set; } ew_ref;
 
 typedef void *(*ew_new_obj_fn)(const void *vmt, void *arg);
-typedef void *(*ew_new_str_fn)(const char *latin1);
+/* EwNewString takes a UTF-16 buffer (16-bit units, NUL terminated) and copies
+ * it into an EwString. (EwNewStringAnsi takes a byte string and widens EVERY
+ * byte to one Latin-1 character, so UTF-8 text would come out as mojibake;
+ * EwNewStringUtf8 allocates a different object than the menus expect.) */
+typedef void *(*ew_new_str_fn)(const void *utf16);
 typedef void *(*arr_at_fn)(void *array, int index);
 typedef void *(*add_item2_fn)(void *menu, void *title, int id);
 typedef void *(*add_submenu_fn)(void *item, void *title, const void *menu_class, void *page_title);
@@ -102,7 +106,7 @@ static vst_set_type_fn_t g_vst_type_c;
 static otg_switch_fn_t g_otg_switch;
 
 static ew_new_obj_fn  ew_new_obj;
-static ew_new_str_fn  ew_str;
+static ew_new_str_fn  ew_str_raw;      /* EwNewString: UTF-16 in, EwString out */
 static arr_at_fn      arr_at;
 static add_item2_fn   add_item2;
 static add_submenu_fn add_submenu;
@@ -115,11 +119,54 @@ static const char F_NOSTUDIO[] = "/data/openg3/no_studio";
 static const char F_OTG[]     = "/data/openg3/otg_pc";
 static const char F_BG[]     = "/data/local/tmp/openg3_background";
 static const char BG_IMAGE[] = "/vendor/custom/extern_bitmap/background_disconnect.jpg";
+/* The wallpaper picked from the SD card: its absolute path, one line. openg3_bitmap
+ * serves it in place of DJI's disconnect background while the flag above exists. */
+static const char BG_SRC[]   = "/data/openg3/wallpaper";
+/* Where the "壁纸" row looks for pictures: a folder of the user's own on the SD
+ * card, and the card's DCIM (the goggles' own photos). Read on the card itself,
+ * so it works before /sdcard is mounted in this process's namespace. */
+static const char *const BG_DIRS[] = {
+    "/mnt/media_rw/sdcard0/OpenG3",
+    "/mnt/media_rw/sdcard0/DCIM/100MEDIA",
+    "/sdcard/OpenG3",
+};
+#define N_BG_DIRS ((int)(sizeof(BG_DIRS) / sizeof(BG_DIRS[0])))
 static const char VST_CMD[]  = "/tmp/openg3_vst_cmd";
 static const char OPEN_LOG[] = "/data/local/tmp/open_log.txt";
 static const char NO_MENU[]  = "/data/openg3/no_settings_menu";
 static const char NO_NOTIFY[] = "/data/openg3/no_notify_hook";  /* kill-switch for the warning-hiding hook */
 static const char GUARD[]    = "/tmp/openg3_menu_guard";
+
+/* Our sources hold UTF-8; the menus want an EwString. Decode UTF-8 into 16-bit
+ * units here and let EwNewString copy them (it keeps its own copy, so the
+ * buffer below can be reused for every title, row and option name). */
+static unsigned short g_u16[192];
+static void *ew_str(const char *s) {
+    int n = 0;
+    const unsigned char *p = (const unsigned char *)(s ? s : "");
+    while (*p && n < 188) {
+        unsigned c = *p++;
+        if (c >= 0xf0) {                                  /* 4 bytes -> surrogate pair */
+            unsigned cp = ((c & 0x07) << 18) | ((p[0] & 0x3f) << 12) |
+                          ((p[1] & 0x3f) << 6) | (p[2] & 0x3f);
+            p += 3;
+            cp -= 0x10000;
+            g_u16[n++] = (unsigned short)(0xd800 + (cp >> 10));
+            g_u16[n++] = (unsigned short)(0xdc00 + (cp & 0x3ff));
+        } else if (c >= 0xe0) {                           /* 3 bytes (CJK) */
+            g_u16[n++] = (unsigned short)(((c & 0x0f) << 12) | ((p[0] & 0x3f) << 6) |
+                                          (p[1] & 0x3f));
+            p += 2;
+        } else if (c >= 0xc0) {                           /* 2 bytes */
+            g_u16[n++] = (unsigned short)(((c & 0x1f) << 6) | (p[0] & 0x3f));
+            p += 1;
+        } else {
+            g_u16[n++] = (unsigned short)c;               /* ASCII */
+        }
+    }
+    g_u16[n] = 0;
+    return ew_str_raw(g_u16);
+}
 
 /* item ids: above the stock enum (0..0x131) so they never collide */
 #define ID_MODS      0x7B00
@@ -134,7 +181,7 @@ static const char GUARD[]    = "/tmp/openg3_menu_guard";
  * Settings > Mods > Appearance > Menu / OSD */
 enum { P_MODS, P_LOOK, P_MENU, P_OSD, P_NOTIFY, P_COUNT };
 static const int P_ID[P_COUNT] = { ID_MODS, ID_LOOK, ID_LOOK_MENU, ID_LOOK_OSD, ID_NOTIFY };
-static const char *const P_TITLE[P_COUNT] = { "Mods", "Appearance", "Menu", "OSD", "Warnings" };
+static const char *const P_TITLE[P_COUNT] = { "模组", "外观", "菜单", "OSD", "警告" };
 
 #define ROW_SUBMENU  4       /* item data type of Settings > Safety-like rows */
 #define ROW_SELECTOR 3       /* item data type of Safety > Max Flight Distance */
@@ -207,10 +254,10 @@ static const int S_ID[S_COUNT] = {
 };
 
 static const char *const S_TITLE[S_COUNT] = {
-    "Wallpaper",
-    "Theme", "Font", "Font colour",
-    "Curved OSD", "Theme", "Font", "Font colour", "Crosshair colour",
-    "Overlay", "Studio output", "USB-C PC mode",
+    "壁纸",
+    "主题", "字体", "字体颜色",
+    "曲面 OSD", "主题", "字体", "字体颜色", "准星颜色",
+    "叠加画面", "Studio 输出", "USB-C 电脑模式",
 };
 
 /* Libraries filled by the OpenG3 app (install step) and the current choice of
@@ -231,15 +278,16 @@ static const char *const SEL_FILE[S_COUNT] = {
  * offers. The id written to sel/<x>color is the RRGGBB hex mod_theme reads to
  * recolour DJI's white text. */
 static const struct { const char *hex, *name; } COLORS[] = {
-    { "FFD400", "Yellow" }, { "FF9500", "Orange" }, { "FF3B30", "Red" },
-    { "FF5FD2", "Pink" }, { "AA55FF", "Purple" }, { "3D9BFF", "Blue" },
-    { "00E5FF", "Cyan" }, { "2BE38F", "Green" }, { "B6FF00", "Lime" },
+    { "FFD400", "黄色" }, { "FF9500", "橙色" }, { "FF3B30", "红色" },
+    { "FF5FD2", "粉色" }, { "AA55FF", "紫色" }, { "3D9BFF", "蓝色" },
+    { "00E5FF", "青色" }, { "2BE38F", "绿色" }, { "B6FF00", "青柠色" },
 };
 #define N_COLORS ((int)(sizeof(COLORS) / sizeof(COLORS[0])))
 
 #define MAX_OPT 16
+#define OPT_ID_MAX 160                  /* a wallpaper id is a full SD-card path */
 static char g_opt_name[S_COUNT][MAX_OPT][40];   /* displayed */
-static char g_opt_id[S_COUNT][MAX_OPT][48];     /* file / folder name, "" = DJI */
+static char g_opt_id[S_COUNT][MAX_OPT][OPT_ID_MAX];  /* file / folder name, "" = DJI */
 static int g_opt_n[S_COUNT];
 
 static int setting_of_id(int id) {
@@ -300,6 +348,24 @@ static int has_font_ext(const char *n) {
     return (a == 't' && b == 't' && (c == 'f' || c == 'c')) || (a == 'o' && b == 't' && c == 'f');
 }
 
+/* stable order: by displayed name, the entries from `first` on */
+static void sort_opts(int s, int first) {
+    for (int i = first + 1; i < g_opt_n[s]; i++)
+        for (int j = i; j > first; j--) {
+            const char *a = g_opt_name[s][j - 1], *b = g_opt_name[s][j];
+            int k = 0;
+            while (a[k] && a[k] == b[k]) k++;
+            if ((unsigned char)a[k] <= (unsigned char)b[k]) break;
+            char t[OPT_ID_MAX];
+            copy_str(t, g_opt_name[s][j], 40);
+            copy_str(g_opt_name[s][j], g_opt_name[s][j - 1], 40);
+            copy_str(g_opt_name[s][j - 1], t, 40);
+            copy_str(t, g_opt_id[s][j], OPT_ID_MAX);
+            copy_str(g_opt_id[s][j], g_opt_id[s][j - 1], OPT_ID_MAX);
+            copy_str(g_opt_id[s][j - 1], t, OPT_ID_MAX);
+        }
+}
+
 /* fonts: regular files *.ttf/.otf/.ttc, shown without extension;
  * themes: folders, shown with the name stored in <folder>/name */
 static void list_dir(int s, const char *dir, int themes) {
@@ -332,21 +398,53 @@ static void list_dir(int s, const char *dir, int themes) {
         }
     }
     sys_close(fd);
-    /* stable order: by displayed name */
-    for (int i = first + 1; i < g_opt_n[s]; i++)
-        for (int j = i; j > first; j--) {
-            const char *a = g_opt_name[s][j - 1], *b = g_opt_name[s][j];
-            int k = 0;
-            while (a[k] && a[k] == b[k]) k++;
-            if ((unsigned char)a[k] <= (unsigned char)b[k]) break;
-            char t[48];
-            copy_str(t, g_opt_name[s][j], 40);
-            copy_str(g_opt_name[s][j], g_opt_name[s][j - 1], 40);
-            copy_str(g_opt_name[s][j - 1], t, 40);
-            copy_str(t, g_opt_id[s][j], 48);
-            copy_str(g_opt_id[s][j], g_opt_id[s][j - 1], 48);
-            copy_str(g_opt_id[s][j - 1], t, 48);
+    sort_opts(s, first);
+}
+
+/* the SD card's pictures: regular files *.jpg / *.jpeg, shown without extension */
+static int has_img_ext(const char *n) {
+    int l = str_len(n);
+    if (l > 4 && n[l - 4] == '.') {
+        char a = n[l - 3] | 32, b = n[l - 2] | 32, c = n[l - 1] | 32;
+        return a == 'j' && b == 'p' && c == 'g';
+    }
+    if (l > 5 && n[l - 5] == '.') {
+        char a = n[l - 4] | 32, b = n[l - 3] | 32, c = n[l - 2] | 32, d = n[l - 1] | 32;
+        return a == 'j' && b == 'p' && c == 'e' && d == 'g';
+    }
+    return 0;
+}
+
+/* the pictures on the SD card, as wallpaper choices (id = the full path) */
+static void list_bg(int s) {
+    int first = g_opt_n[s];
+    char buf[2048];
+    for (int d = 0; d < N_BG_DIRS && g_opt_n[s] < MAX_OPT; d++) {
+        int fd = (int)sys_openat(AT_FDCWD, BG_DIRS[d], O_RDONLY | 040000 /* O_DIRECTORY */, 0);
+        if (fd < 0) continue;
+        long n;
+        while ((n = sys_getdents64(fd, buf, sizeof(buf))) > 0) {
+            for (long off = 0; off < n && g_opt_n[s] < MAX_OPT;) {
+                struct ent64 *e = (struct ent64 *)(buf + off);
+                off += e->reclen;
+                if (e->name[0] == '.' || e->type != 8 /* DT_REG */ || !has_img_ext(e->name)) continue;
+                char path[OPT_ID_MAX], label[40];
+                int k = 0;
+                for (const char *c = BG_DIRS[d]; *c && k < 100; c++) path[k++] = *c;
+                path[k++] = '/';
+                for (const char *c = e->name; *c && k < OPT_ID_MAX - 2; c++) path[k++] = *c;
+                path[k] = 0;
+                if (!exists(path)) continue;
+                copy_str(label, e->name, sizeof(label));
+                int l = str_len(label);
+                if (l > 5 && label[l - 5] == '.') label[l - 5] = 0;
+                else if (l > 4 && label[l - 4] == '.') label[l - 4] = 0;
+                opt_add(s, path, label);
+            }
         }
+        sys_close(fd);
+    }
+    sort_opts(s, first);
 }
 
 static void refresh_opts(int s) {
@@ -365,34 +463,46 @@ static void refresh_opts(int s) {
         break;
     case S_BG:
         opt_add(s, "", "DJI");
-        opt_add(s, "custom", exists(BG_IMAGE) ? "Custom" : "Custom (no image)");
+        opt_add(s, "custom", exists(BG_IMAGE) ? "自定义（电脑）" : "自定义（电脑无图）");
+        list_bg(s);
         break;
     case S_CURVE:   /* mod_theme (curve.c) reads it within 0.5 s */
-        opt_add(s, "", "Off");
-        opt_add(s, "1", "Light");
-        opt_add(s, "2", "Strong");
+        opt_add(s, "", "关");
+        opt_add(s, "1", "轻微");
+        opt_add(s, "2", "强烈");
         break;
     case S_OVERLAY:
-        opt_add(s, "", "Off");
-        opt_add(s, "camera", "Camera");
-        opt_add(s, "pc", "PC mirroring");
+        opt_add(s, "", "关");
+        opt_add(s, "camera", "相机");
+        opt_add(s, "pc", "电脑投屏");
         break;
     case S_STUDIO:
-        opt_add(s, "", "On");
-        opt_add(s, "off", "Off");
+        opt_add(s, "", "开");
+        opt_add(s, "off", "关");
         break;
     case S_OTG:
-        opt_add(s, "", "Off");
-        opt_add(s, "on", "On");
+        opt_add(s, "", "关");
+        opt_add(s, "on", "开");
         break;
     }
+}
+
+/* the wallpaper in use: 0 = DJI, 1 = the image the app uploaded, 2.. = a file
+ * of the SD card (its path is kept in BG_SRC) */
+static int bg_index(void) {
+    if (!exists(F_BG)) return 0;
+    char path[OPT_ID_MAX];
+    if (!read_line(BG_SRC, path, sizeof(path))) return 1;
+    for (int i = 2; i < g_opt_n[S_BG]; i++)
+        if (str_eq(g_opt_id[S_BG][i], path)) return i;
+    return 1;
 }
 
 static int setting_get(int s) {
     switch (s) {
     case S_STUDIO:  return exists(F_NOSTUDIO);
     case S_OTG:    return exists(F_OTG);
-    case S_BG:     return exists(F_BG) && exists(BG_IMAGE);
+    case S_BG:     return bg_index();
     }
     char cur[48];
     if (!SEL_FILE[s] || !read_line(SEL_FILE[s], cur, sizeof(cur))) return 0;
@@ -424,7 +534,7 @@ static const char NOTIFY_SEEN[]   = "/data/openg3/notify/seen";
 static const char NOTIFY_OFFDIR[] = "/data/openg3/notify/off";
 
 static char g_notify_key[N_NOTIFY_MAX][9];     /* 8 hex + NUL, the menu list */
-static char g_notify_label[N_NOTIFY_MAX][40];
+static char g_notify_label[N_NOTIFY_MAX][128];   /* UTF-8, DJI's own caption text */
 static int  g_notify_n;
 static char g_seen_key[64][9];                 /* keys already in the registry file */
 static int  g_seen_n;
@@ -464,24 +574,57 @@ static void notify_set_off(const char *k, int off) {
     else sys_unlinkat(AT_FDCWD, p, 0);
 }
 
-/* Hash an EW caption (UTF-16, NUL-terminated) into key (9 bytes) and a printable
- * ASCII label (label_n bytes). Returns 0 for an empty/NULL caption. */
+/* An EW caption (UTF-16) into UTF-8 for the menu label: DJI's own caption text
+ * (Chinese included — its font draws it, so the glyphs are there), with the '^'
+ * icon markers dropped. Returns the byte count, 0 if nothing is left. */
+static int utf16_label(const unsigned short *cap, char *out, int out_n) {
+    int o = 0;
+    for (int i = 0; i < 128 && cap[i]; i++) {
+        unsigned c = cap[i];
+        if (c == '^') continue;                      /* DJI's icon marker */
+        if (c >= 0xD800 && c <= 0xDBFF) {            /* surrogate pair */
+            unsigned lo = cap[i + 1];
+            if (lo < 0xDC00 || lo > 0xDFFF) continue;
+            c = 0x10000 + ((c - 0xD800) << 10) + (lo - 0xDC00);
+            i++;
+        } else if (c >= 0xDC00 && c <= 0xDFFF) {
+            continue;
+        }
+        if (c < 0x20) c = ' ';
+        char t[4];
+        int n;
+        if (c < 0x80) { t[0] = (char)c; n = 1; }
+        else if (c < 0x800) { t[0] = (char)(0xC0 | (c >> 6)); t[1] = (char)(0x80 | (c & 0x3F)); n = 2; }
+        else if (c < 0x10000) {
+            t[0] = (char)(0xE0 | (c >> 12)); t[1] = (char)(0x80 | ((c >> 6) & 0x3F));
+            t[2] = (char)(0x80 | (c & 0x3F)); n = 3;
+        } else {
+            t[0] = (char)(0xF0 | (c >> 18)); t[1] = (char)(0x80 | ((c >> 12) & 0x3F));
+            t[2] = (char)(0x80 | ((c >> 6) & 0x3F)); t[3] = (char)(0x80 | (c & 0x3F)); n = 4;
+        }
+        if (o + n >= out_n - 1) break;               /* drop the tail, never split a character */
+        for (int k = 0; k < n; k++) out[o++] = t[k];
+    }
+    out[o] = 0;
+    while (o > 0 && out[o - 1] == ' ') out[--o] = 0;  /* trim */
+    return o;
+}
+
+/* Hash an EW caption (UTF-16, NUL-terminated) into key (9 bytes) and a UTF-8 label
+ * (label_n bytes). Returns 0 for an empty/NULL caption. */
 static int notify_scan(const unsigned short *cap, char *key, char *label, int label_n) {
     if (!cap) return 0;
     unsigned h = 2166136261u;   /* FNV-1a over the code units */
-    int li = 0, any = 0;
+    int any = 0;
     for (int i = 0; i < 128; i++) {
         unsigned short c = cap[i];
         if (!c) break;
         any = 1;
         h ^= c;
         h *= 16777619u;
-        if (li < label_n - 1)
-            label[li++] = (c >= 0x20 && c < 0x7f) ? (char)c : ' ';
     }
-    label[li] = 0;
-    while (li > 0 && label[li - 1] == ' ') label[--li] = 0;   /* trim */
-    if (!any || !label[0]) return 0;
+    if (!any) return 0;
+    if (!utf16_label(cap, label, label_n)) return 0;
     for (int i = 0; i < 8; i++) {
         int nib = (int)((h >> ((7 - i) * 4)) & 0xf);
         key[i] = (char)(nib < 10 ? '0' + nib : 'a' + nib - 10);
@@ -497,11 +640,11 @@ static void notify_record(const char *key, const char *label) {
     notify_mkdirs();
     int fd = (int)sys_openat(AT_FDCWD, NOTIFY_SEEN, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0) return;
-    char line[64];
+    char line[192];
     int n = 0;
     for (const char *c = key; *c && n < 8; c++) line[n++] = *c;
     line[n++] = '\t';
-    for (const char *c = label; *c && n < 62; c++) line[n++] = *c;
+    for (const char *c = label; *c && n < 188; c++) line[n++] = *c;
     line[n++] = '\n';
     sys_write_raw(fd, line, n);
     sys_close(fd);
@@ -524,20 +667,34 @@ static void notify_load(void) {
         int k = 0;
         while (i < r && buf[i] != '\t' && buf[i] != '\n' && k < 8) key[k++] = buf[i++];
         key[k] = 0;
-        char label[40];
+        char label[128];
         int l = 0;
+        int cut = 0;                             /* the line was longer than label */
         if (i < r && buf[i] == '\t') {
             i++;
-            while (i < r && buf[i] != '\n' && l < 39) label[l++] = buf[i++];
+            while (i < r && buf[i] != '\n' && l < 127) label[l++] = buf[i++];
+            if (i < r && buf[i] != '\n') cut = 1;
         }
         label[l] = 0;
+        if (cut) {                               /* never keep half a character */
+            int k2 = l;
+            while (k2 > 0 && ((unsigned char)label[k2 - 1] & 0xC0) == 0x80) k2--;
+            if (k2 > 0) {
+                unsigned char b = (unsigned char)label[k2 - 1];
+                int need = b < 0xC0 ? 1 : (b >> 5) == 6 ? 2 : (b >> 4) == 14 ? 3 : 4;
+                l = (k2 - 1 + need == l) ? l : k2 - 1;
+            } else {
+                l = 0;
+            }
+            label[l] = 0;
+        }
         while (i < r && buf[i] != '\n') i++;   /* rest of line */
         if (i < r) i++;                          /* past newline */
         if (k == 8 && !key_known(key)) {
             copy_str(g_seen_key[g_seen_n++], key, 9);
             if (g_notify_n < N_NOTIFY_MAX) {
                 copy_str(g_notify_key[g_notify_n], key, 9);
-                copy_str(g_notify_label[g_notify_n], label[0] ? label : "Warning", sizeof(g_notify_label[0]));
+                copy_str(g_notify_label[g_notify_n], label[0] ? label : "警告", sizeof(g_notify_label[0]));
                 g_notify_n++;
             }
         }
@@ -620,11 +777,30 @@ static void setting_set(int s, int v) {
         otg_set(v);
         break;
     case S_BG:
-        if (v && !exists(BG_IMAGE)) {
-            OGLOG("bg: no custom image, ignored");
-            return;
+        if (v == 0) {
+            set_flag(F_BG, 0);
+            sys_unlinkat(AT_FDCWD, BG_SRC, 0);
+        } else if (v == 1) {
+            if (!exists(BG_IMAGE)) {
+                OGLOG("bg: no custom image, ignored");
+                return;
+            }
+            sys_unlinkat(AT_FDCWD, BG_SRC, 0);   /* the app's image, not an SD file */
+            set_flag(F_BG, 1);
+        } else {
+            const char *p = g_opt_id[S_BG][v];
+            if (!exists(p)) {
+                OGLOG("bg: picture gone, ignored");
+                return;
+            }
+            sys_mkdirat(AT_FDCWD, "/data/openg3", 0755);
+            int fd = (int)sys_openat(AT_FDCWD, BG_SRC, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd < 0) return;
+            sys_write_raw(fd, p, str_len(p));
+            sys_close(fd);
+            set_flag(F_BG, 1);
+            OGLOG(p);
         }
-        set_flag(F_BG, v);
         if (wallpaper_reload())
             wallpaper_reload()();
         else
@@ -694,7 +870,7 @@ static int nds_row(void *self) {
     return -1;
 }
 static int nds_size(void *self) { (void)self; return 2; }
-static void *nds_name(void *self, int index) { (void)self; return ew_str(index ? "Off" : "On"); }
+static void *nds_name(void *self, int index) { (void)self; return ew_str(index ? "关" : "开"); }
 static int nds_get_index(void *self) {
     int i = nds_row(self);
     return i < 0 ? 0 : (notify_is_off(g_notify_key[i]) ? 1 : 0);
@@ -910,7 +1086,9 @@ static void install_settings_page(void) {
     if (!menu_guard_ok()) return;
 
     ew_new_obj  = (ew_new_obj_fn)g_dlsym(RTLD_DEFAULT, "EwNewObjectIndirect");
-    ew_str      = (ew_new_str_fn)g_dlsym(RTLD_DEFAULT, "EwNewStringAnsi");
+    /* the UTF-16 string constructor, fed by ew_str() above (see its comment) */
+    ew_str_raw  = (ew_new_str_fn)g_dlsym(RTLD_DEFAULT, "EwNewString");
+    OGLOG(ew_str_raw ? "menu: strings via Utf16" : "menu: EwNewString missing");
     arr_at      = (arr_at_fn)g_dlsym(RTLD_DEFAULT, "MxContainerDynamicArray_At");
     add_item2   = (add_item2_fn)g_dlsym(RTLD_DEFAULT, "MxMenuDefinitionMenu_AddItem2");
     add_submenu = (add_submenu_fn)g_dlsym(RTLD_DEFAULT, "MxMenuDefinitionMenuItem_AddSubMenu");
@@ -920,7 +1098,7 @@ static void install_settings_page(void) {
     g_vmt_selds = (const unsigned long *)g_dlsym(RTLD_DEFAULT, "__vmt_MxBindableMenuItemSelectorDataSource");
     void **coll_vmt = (void **)g_dlsym(RTLD_DEFAULT, "__vmt_DuMenuItemsItemCollection");
 
-    if (!ew_new_obj || !ew_str || !arr_at || !add_item2 || !add_submenu || !submenu3 ||
+    if (!ew_new_obj || !ew_str_raw || !arr_at || !add_item2 || !add_submenu || !submenu3 ||
         !selector5 || !g_vmt_level3 || !g_vmt_selds || !coll_vmt) {
         OGLOG("menu: EW symbols missing, Settings page skipped");
         return;
@@ -1059,7 +1237,7 @@ void DuNotificationViewCapsule_UpdateCaption(void *self, void *item) {
     }
     const unsigned short *cap =
         item ? *(const unsigned short *const *)((const char *)item + CAP_CAPTION_OFF) : 0;
-    char key[9], label[40];
+    char key[9], label[128];
     if (notify_scan(cap, key, label, sizeof(label))) {
         notify_record(key, label);
         if (notify_is_off(key)) {

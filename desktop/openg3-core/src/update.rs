@@ -133,7 +133,7 @@ pub fn latest(current: &str, app: App) -> Result<Option<Update>, String> {
     let url = format!("https://api.github.com/repos/{OWNER}/{REPO}/releases/latest");
     let answer = agent().get(&url).set("User-Agent", "OpenG3").set("Accept", "application/vnd.github+json").call();
     let release: Release = match answer {
-        Ok(r) => r.into_json().map_err(|e| format!("GitHub's answer: {e}"))?,
+        Ok(r) => r.into_json().map_err(|e| format!("GitHub 的响应：{e}"))?,
         Err(ureq::Error::Status(404, _)) => {
             write_state("update_check", &now().to_string());
             return Ok(None);
@@ -195,15 +195,15 @@ fn is_release_file(url: &str) -> bool {
 /// `progress` follows the download, from 0 to 1.
 pub fn install(asset: &Asset, progress: &dyn Fn(f32)) -> Result<(), String> {
     if !is_release_file(&asset.url) {
-        return Err("not a file of OpenG3's releases".into());
+        return Err("不是 OpenG3 发行版中的文件".into());
     }
-    let exe = std::env::current_exe().map_err(|e| format!("this app's file: {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| format!("本应用的文件：{e}"))?;
     let new = beside(&exe, "new");
     let saved = agent()
         .get(&asset.url)
         .set("User-Agent", "OpenG3")
         .call()
-        .map_err(|e| format!("download: {e}"))
+        .map_err(|e| format!("下载：{e}"))
         .and_then(|r| save(r.into_reader(), asset, &new, progress));
     if let Err(e) = saved {
         let _ = std::fs::remove_file(&new);
@@ -214,7 +214,7 @@ pub fn install(asset: &Asset, progress: &dyn Fn(f32)) -> Result<(), String> {
         // the new version does not start: the running one goes back in place
         let _ = std::fs::rename(&exe, &new).and_then(|()| std::fs::rename(beside(&exe, "old"), &exe));
         let _ = std::fs::remove_file(&new);
-        return Err(format!("starting the new version: {e}"));
+        return Err(format!("启动新版本：{e}"));
     }
     Ok(())
 }
@@ -223,15 +223,15 @@ pub fn install(asset: &Asset, progress: &dyn Fn(f32)) -> Result<(), String> {
 /// when GitHub gives one.
 fn save(mut from: impl Read, asset: &Asset, to: &Path, progress: &dyn Fn(f32)) -> Result<(), String> {
     let folder = to.parent().unwrap_or(to).display().to_string();
-    let mut file = std::fs::File::create(to).map_err(|e| format!("cannot write in the app's folder ({folder}): {e}"))?;
+    let mut file = std::fs::File::create(to).map_err(|e| format!("无法写入应用所在文件夹（{folder}）：{e}"))?;
     let (mut hash, mut got, mut pct) = (Sha256::new(), 0u64, u64::MAX);
     let mut buf = vec![0; 64 * 1024];
     loop {
-        let n = from.read(&mut buf).map_err(|e| format!("download: {e}"))?;
+        let n = from.read(&mut buf).map_err(|e| format!("下载：{e}"))?;
         if n == 0 {
             break;
         }
-        file.write_all(&buf[..n]).map_err(|e| format!("writing the download: {e}"))?;
+        file.write_all(&buf[..n]).map_err(|e| format!("写入下载内容：{e}"))?;
         hash.update(&buf[..n]);
         got += n as u64;
         let now = (got * 100 / asset.size.max(1)).min(100);
@@ -240,14 +240,14 @@ fn save(mut from: impl Read, asset: &Asset, to: &Path, progress: &dyn Fn(f32)) -
             progress(pct as f32 / 100.0);
         }
     }
-    file.sync_all().map_err(|e| format!("writing the download: {e}"))?;
+    file.sync_all().map_err(|e| format!("写入下载内容：{e}"))?;
     if got != asset.size {
-        return Err(format!("download incomplete ({got} of {} bytes)", asset.size));
+        return Err(format!("下载不完整（{got} / {} 字节）", asset.size));
     }
     let sum: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     match asset.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")) {
         Some(want) if !want.eq_ignore_ascii_case(&sum) => {
-            Err("the download is damaged: its SHA-256 differs from the release's".into())
+            Err("下载内容已损坏：它的 SHA-256 与发行版不一致".into())
         }
         _ => Ok(()),
     }
@@ -259,10 +259,10 @@ fn save(mut from: impl Read, asset: &Asset, to: &Path, progress: &dyn Fn(f32)) -
 fn swap(exe: &Path, new: &Path) -> Result<(), String> {
     let old = beside(exe, "old");
     let _ = std::fs::remove_file(&old);
-    retry(|| std::fs::rename(exe, &old)).map_err(|e| format!("moving the running version aside: {e}"))?;
+    retry(|| std::fs::rename(exe, &old)).map_err(|e| format!("移开正在运行的版本：{e}"))?;
     if let Err(e) = retry(|| std::fs::rename(new, exe)) {
         let _ = std::fs::rename(&old, exe);
-        return Err(format!("putting the new version in place: {e}"));
+        return Err(format!("放置新版本：{e}"));
     }
     Ok(())
 }

@@ -28,16 +28,73 @@ static const char SRC_ETC[] = "/etc/extern_bitmap/";
 static const char DST[] = "/vendor/custom/extern_bitmap/";
 static const char BG_FLAG[] = "/data/local/tmp/openg3_background";
 static const char BG_NAME[] = "background_disconnect.jpg";
+/* The wallpaper the user picked from the SD card: its absolute path, one line,
+ * written by mod_control's "壁纸" row. When it is there the background is served
+ * straight from the card (no copy, no space used on /data). */
+static const char BG_CHOICE[] = "/data/openg3/wallpaper";
+/* DJI stretches whatever it decodes into its 1920x1080 background box, so the PC
+ * app crops every card picture of this folder to that size and keeps it here,
+ * under the same name. The cropped copy is served instead of the original, so
+ * the "壁纸" row can list the card's own files (their real names) and still get
+ * the right proportions. */
+static const char SD_DIR[] = "/mnt/media_rw/sdcard0/OpenG3/";
+static const char SD_CROPPED[] = ".openG3/";
 
 static int prefixed(const char *s, const char *p, int plen) {
     return og_strncmp(s, p, plen) == 0;
 }
 
+static int g_cropped_logged;
+
+/* Open the picture named in BG_CHOICE, if that file is still there. */
+static int open_choice(int flags, int mode) {
+    char p[256];
+    int fd = (int)sys_openat(AT_FDCWD, BG_CHOICE, O_RDONLY, 0);
+    if (fd < 0) return -1;
+    long r = sys_read(fd, p, sizeof(p) - 1);
+    sys_close(fd);
+    if (r <= 0) return -1;
+    int n = 0;
+    while (n < r && p[n] != '\n' && p[n] != '\r') n++;
+    p[n] = 0;
+    if (p[0] != '/') return -1;
+    if (sys_faccessat(AT_FDCWD, p, F_OK) != 0) return -1;
+    /* a card picture the app has cropped already: that copy is the right size */
+    int dl = (int)sizeof(SD_DIR) - 1;
+    if (prefixed(p, SD_DIR, dl)) {
+        char c[256];
+        int cl = (int)sizeof(SD_CROPPED) - 1;
+        int rl = og_strlen(p + dl);
+        if (dl + cl + rl + 1 <= (int)sizeof(c)) {
+            og_memcpy(c, SD_DIR, dl);
+            og_memcpy(c + dl, SD_CROPPED, cl);
+            og_memcpy(c + dl + cl, p + dl, rl + 1);
+            if (sys_faccessat(AT_FDCWD, c, F_OK) == 0) {
+                int cf = (int)sys_openat(AT_FDCWD, c, flags, mode);
+                if (cf >= 0) {
+                    if (!g_cropped_logged) {
+                        g_cropped_logged = 1;
+                        OGLOG("background: cropped copy in use");
+                    }
+                    return cf;
+                }
+            }
+        }
+    }
+    return (int)sys_openat(AT_FDCWD, p, flags, mode);
+}
+
 /* Open `<DST>/<tail>` when it exists (and, for the background, the flag is set);
  * -1 to let the original path through. */
 static int redirect(const char *tail, int flags, int mode) {
-    if (prefixed(tail, BG_NAME, (int)sizeof(BG_NAME) - 1) && !openg3_flag_exists(BG_FLAG)) {
-        return -1;
+    if (prefixed(tail, BG_NAME, (int)sizeof(BG_NAME) - 1)) {
+        if (!openg3_flag_exists(BG_FLAG)) {
+            return -1;
+        }
+        int r = open_choice(flags, mode);      /* an SD-card picture wins */
+        if (r >= 0) {
+            return r;
+        }
     }
     char buf[512];
     int dl = (int)sizeof(DST) - 1;

@@ -358,6 +358,23 @@ static void cam_on_buffer(void *attr, void *buf, int n, void *user) {
     uint64_t t0 = osd_now_us();
     g_cam_last = t0;
     g_cam_recv++;
+    {   /* once per geometry: what the camera really hands over */
+        static int seen_w, seen_h, seen_s;
+        if (w != seen_w || h != seen_h || stride != seen_s) {
+            seen_w = w; seen_h = h; seen_s = stride;
+            char line[96];
+            snprintf(line, sizeof(line), "overlay camera: buffer %dx%d stride %d uv %ld", w, h, stride, uv_at);
+            OGLOG(line);
+        }
+    }
+    /* The goggles' camera channel carries BOTH sensors, alternating frame by
+     * frame (1280x720 at ~120 pictures a second = two at 60). Drawing them all
+     * makes the corner picture jump left-right between the two viewpoints, so
+     * only every other picture is taken: one camera, 60 frames a second. */
+    {
+        static unsigned parity;
+        if (parity++ & 1) return;
+    }
     /* skipped while the UI has not taken the previous one, or while another
      * binder thread is shrinking one */
     if (g_cam_fresh || pthread_mutex_trylock(&g_cam_shrink_mx)) return;

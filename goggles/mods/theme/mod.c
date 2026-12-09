@@ -103,7 +103,12 @@ typedef struct {
 } face_t;
 
 static face_t g_ui, g_osd;
+static face_t g_cjk;                    /* glyph supplement: DJI's own gaps */
 static const char F_OSD_LIST[] = "/data/openg3/fonts/osd_fonts.txt";
+/* A font holding only the characters DJI's own font has no glyph for (the menu
+ * labels need a few: 壁纸). It fills those gaps and leaves every other glyph to
+ * DJI's font, so the interface keeps its stock look and layout. */
+static const char F_CJK[] = "/data/openg3/fonts/lib/OpenG3CJK.ttf";
 
 /* Selections (Settings > Mods on the goggles, or the OpenG3 app), four
  * independent choices (no choice ever overrides another):
@@ -202,6 +207,12 @@ static face_t *face(face_t *f, const char *path) {
         OGLOG(path);
     }
     return f->ok ? f : 0;
+}
+
+/* The glyph supplement, loaded once; 0 when it is absent or disabled. */
+static face_t *cjk_face(void) {
+    if (access(F_KILL, F_OK) == 0) return 0;
+    return face(&g_cjk, F_CJK);
 }
 
 /* ─────────────────────────── opened fonts ─────────────────────────── */
@@ -390,12 +401,25 @@ static void fit_scale(font_t *f, fnt_t h) {
     if (stock > 0 && ttf > stock) f->sx = f->sy * stock / ttf;
 }
 
-/* the TTF serves this character? */
-static font_t *ttf_for(fnt_t h, unsigned short code) {
-    font_t *f = find(h);
-    if (!f || !f->ttf || f->sy <= 0) return 0;
-    if (code != ' ' && !stbtt_FindGlyphIndex(&f->ttf->info, code)) return 0;
-    return f;
+/* Which face draws `code` for this font: the chosen TTF when it holds the glyph,
+ * else the supplement (which only carries the characters DJI's font lacks).
+ * 0 means: DJI's own font draws it, untouched. */
+static int pick_face(font_t *f, unsigned short code, face_t **tf, float *sx, float *sy) {
+    if (f->ttf && f->sy > 0 && (code == ' ' || stbtt_FindGlyphIndex(&f->ttf->info, code))) {
+        *tf = f->ttf;
+        *sx = f->sx;
+        *sy = f->sy;
+        return 1;
+    }
+    face_t *c = cjk_face();
+    if (!c || !stbtt_FindGlyphIndex(&c->info, code)) return 0;
+    if (f->asc + f->desc <= 0 || c->asc - c->desc <= 0) return 0;
+    float s = (float)(f->asc + f->desc) / (float)(c->asc - c->desc);
+    if (!(s > 0)) return 0;
+    *tf = c;
+    *sx = s;
+    *sy = s;
+    return 1;
 }
 
 /* A TTF glyph laid out in the stock glyph's place. DJI sizes, aligns and clips
@@ -409,26 +433,32 @@ typedef struct {
     float sx, sy;                /* this glyph's scales */
     int x0, y0, x1, y1;          /* its ink box at those scales (stb) */
     int ox, oy, adv;             /* EW's metrics */
+    face_t *fnt;                 /* the face it is drawn from */
 } glyph_fit;
 
-static void glyph_box(font_t *f, unsigned short code, float sx, float sy, glyph_fit *g) {
+static void glyph_box(unsigned short code, float sx, float sy, glyph_fit *g) {
     g->sx = sx;
     g->sy = sy;
-    stbtt_GetCodepointBitmapBox(&f->ttf->info, code, sx, sy, &g->x0, &g->y0, &g->x1, &g->y1);
+    stbtt_GetCodepointBitmapBox(&g->fnt->info, code, sx, sy, &g->x0, &g->y0, &g->x1, &g->y1);
 }
 
-static void fit_glyph(font_t *f, fnt_t h, unsigned short code, glyph_fit *g) {
+/* Lay `code` out; 0 when neither the TTF nor the supplement draws it. */
+static int fit_one(font_t *f, fnt_t h, unsigned short code, glyph_fit *g) {
+    face_t *tf;
+    float sx, sy;
+    if (!pick_face(f, code, &tf, &sx, &sy)) return 0;
+    g->fnt = tf;
     int mw = g_max_w && *g_max_w > 0 ? *g_max_w : 256;
     int mh = g_max_h && *g_max_h > 0 ? *g_max_h : 256;
     int a, lsb, sox, soy, sw, sh, sadv = 0;
-    stbtt_GetCodepointHMetrics(&f->ttf->info, code, &a, &lsb);
+    stbtt_GetCodepointHMetrics(&tf->info, code, &a, &lsb);
     int stock = r_avail && r_avail(h, code) && r_gmetrics && r_gmetrics(h, code, &sox, &soy, &sw, &sh, &sadv) && sadv > 0;
-    glyph_box(f, code, f->sx, f->sy, g);
+    glyph_box(code, sx, sy, g);
     int ih = g->y1 - g->y0;
-    if (ih > mh) glyph_box(f, code, g->sx * mh / ih, g->sy * mh / ih, g);
+    if (ih > mh) glyph_box(code, g->sx * mh / ih, g->sy * mh / ih, g);
     int room = stock && sadv < mw ? sadv : mw;
     for (int i = 0; i < 3 && g->x1 - g->x0 > room; i++)
-        glyph_box(f, code, g->sx * room / (g->x1 - g->x0 + 0.5f), g->sy, g);
+        glyph_box(code, g->sx * room / (g->x1 - g->x0 + 0.5f), g->sy, g);
     if (g->x1 - g->x0 > mw) g->x1 = g->x0 + mw;   /* the cache's hard limits */
     if (g->y1 - g->y0 > mh) g->y1 = g->y0 + mh;
     int iw = g->x1 - g->x0, hgt = g->y1 - g->y0;
@@ -446,15 +476,15 @@ static void fit_glyph(font_t *f, fnt_t h, unsigned short code, glyph_fit *g) {
         if (g->oy < -f->asc) g->oy = -f->asc;
         if (g->oy + hgt > f->desc) g->oy = f->desc - hgt;
     }
+    return 1;
 }
 
 __attribute__((visibility("default")))
 int EwFntGetGlyphMetrics(fnt_t h, unsigned short code, int *ox, int *oy, int *w, int *hgt, int *adv) {
     resolve();
-    font_t *f = ttf_for(h, code);
-    if (!f) return r_gmetrics ? r_gmetrics(h, code, ox, oy, w, hgt, adv) : 0;
+    font_t *f = find(h);
     glyph_fit g;
-    fit_glyph(f, h, code, &g);
+    if (!f || !fit_one(f, h, code, &g)) return r_gmetrics ? r_gmetrics(h, code, ox, oy, w, hgt, adv) : 0;
     *ox = g.ox;
     *oy = g.oy;
     *w = g.x1 > g.x0 ? g.x1 - g.x0 : 0;
@@ -466,18 +496,17 @@ int EwFntGetGlyphMetrics(fnt_t h, unsigned short code, int *ox, int *oy, int *w,
 __attribute__((visibility("default")))
 int EwFntLoadGlyph(fnt_t h, unsigned short code, glyph_mem *mem) {
     resolve();
-    font_t *f = ttf_for(h, code);
-    if (!f) return r_load ? r_load(h, code, mem) : 0;
+    font_t *f = find(h);
     glyph_fit g;
-    fit_glyph(f, h, code, &g);
+    if (!f || !fit_one(f, h, code, &g)) return r_load ? r_load(h, code, mem) : 0;
     int w = g.x1 - g.x0, hh = g.y1 - g.y0;
     if (w <= 0 || hh <= 0 || !mem || !mem->pixel) return 1;
     if (mem->pitch_x == 1) {
-        stbtt_MakeCodepointBitmap(&f->ttf->info, mem->pixel, w, hh, mem->pitch_y, g.sx, g.sy, code);
+        stbtt_MakeCodepointBitmap(&g.fnt->info, mem->pixel, w, hh, mem->pitch_y, g.sx, g.sy, code);
     } else {
         unsigned char *tmp = (unsigned char *)malloc((size_t)w * hh);
         if (!tmp) return 0;
-        stbtt_MakeCodepointBitmap(&f->ttf->info, tmp, w, hh, w, g.sx, g.sy, code);
+        stbtt_MakeCodepointBitmap(&g.fnt->info, tmp, w, hh, w, g.sx, g.sy, code);
         for (int y = 0; y < hh; y++)
             for (int x = 0; x < w; x++)
                 mem->pixel[y * mem->pitch_y + x * mem->pitch_x] = tmp[y * w + x];
@@ -489,7 +518,9 @@ int EwFntLoadGlyph(fnt_t h, unsigned short code, glyph_mem *mem) {
 __attribute__((visibility("default")))
 int EwFntIsGlyphAvailable(fnt_t h, unsigned short code) {
     resolve();
-    if (ttf_for(h, code)) return 1;
+    font_t *f = find(h);
+    glyph_fit g;
+    if (f && fit_one(f, h, code, &g)) return 1;
     return r_avail ? r_avail(h, code) : 0;
 }
 

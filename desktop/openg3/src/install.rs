@@ -108,7 +108,7 @@ const RESTART_FLAG: &str = "/data/local/tmp/openg3_restart";
 /// Push a set of embedded files to the goggles (verified, skipped if identical).
 fn deploy_files(adb: &Adb, files: &[DevFile], log: Log) -> Result<(), String> {
     for f in files {
-        log(format!("Installing {}…", f.name));
+        log(format!("正在安装 {}…", f.name));
         provision::push_verified(adb, f.name, f.data, f.dest, f.mode)?;
     }
     Ok(())
@@ -147,7 +147,7 @@ fn deploy_theme_files(adb: &Adb, lib: &[(String, Vec<u8>)], log: Log, step: &dyn
     adb.shell(&format!("mkdir -p {}", dirs.join(" ")), 15)?;
     let names: Vec<String> = theme::MENU_THEMES.iter().chain(theme::OSD_THEMES).map(theme::display_name).collect();
     log(format!(
-        "Installing {} theme and font files (themes: {}; {} fonts)…",
+        "正在安装 {} 个主题与字体文件（主题：{}；字体 {} 个）…",
         lib.len(),
         names.join(", "),
         theme::FONTS.len()
@@ -168,7 +168,7 @@ const WALLPAPER_STOCK: [&str; 2] =
 /// Put a wallpaper JPEG into /vendor/custom (remount /vendor writable for the
 /// copy, then back to read-only; the hook only ever reads it).
 fn push_wallpaper(adb: &Adb, jpeg: &[u8], log: Log) -> Result<(), String> {
-    log("Installing the custom wallpaper…".into());
+    log("正在安装自定义壁纸…".into());
     adb.shell("mount -o rw,remount /vendor && mkdir -p /vendor/custom/extern_bitmap", 15)?;
     let r = provision::push_verified(adb, "background_disconnect.jpg", jpeg, WALLPAPER_DEST, "644");
     let _ = adb.shell("mount -o ro,remount /vendor", 15);
@@ -187,6 +187,241 @@ pub fn set_wallpaper(adb: &Adb, jpeg: &[u8], log: Log) -> Result<(), String> {
     provision::ensure_permissive(adb, log)?;
     push_wallpaper(adb, jpeg, log)?;
     openg3_core::mods::apply(adb, openg3_core::mods::Which::Wallpaper, "custom")
+}
+
+/// Write `jpeg` (1920x1080, see `wallpaper::convert`) to the goggles' SD card as
+/// `name`, where the Mods "壁纸" row lists it. DJI stretches whatever it is given
+/// into the background box, so a picture off the card is only right at 1920x1080.
+/// Returns the path written on the card.
+pub fn push_sd_wallpaper(adb: &Adb, jpeg: &[u8], name: &str) -> Result<String, String> {
+    let dir = "/mnt/media_rw/sdcard0/OpenG3";
+    adb.shell(&format!("mkdir -p {dir}"), 20)?;
+    let stage = openg3_core::data_dir().join("stage");
+    std::fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
+    let tmp = stage.join(format!("sd_{name}"));
+    std::fs::write(&tmp, jpeg).map_err(|e| e.to_string())?;
+    let dest = format!("{dir}/{name}");
+    let r = adb.push(&tmp, &dest);
+    let _ = std::fs::remove_file(&tmp);
+    r.map(|()| dest)
+}
+
+/// Crop every picture on the goggles' SD card to 1920x1080 and keep it in the
+/// card's hidden `.openG3` folder under the picture's own name. The goggles
+/// stretch whatever they decode into their background box, so `openg3_bitmap.so`
+/// serves that cropped copy instead — the "壁纸" row can then list the card's own
+/// files, names untouched. Returns how many pictures were cropped.
+pub fn sync_sd_wallpapers(adb: &Adb, log: Log) -> Result<usize, String> {
+    const DIR: &str = "/mnt/media_rw/sdcard0/OpenG3";
+    const CACHE: &str = ".openG3";
+    let list = |remote: &str| -> Vec<String> {
+        adb.shell(&format!("ls -1 {remote} 2>/dev/null"), 20)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|n| {
+                let l = n.to_ascii_lowercase();
+                !n.is_empty() && !n.starts_with('.') && (l.ends_with(".jpg") || l.ends_with(".jpeg"))
+            })
+            .collect()
+    };
+    let names = list(DIR);
+    if names.is_empty() {
+        return Ok(0);
+    }
+    let done = list(&format!("{DIR}/{CACHE}"));
+    let todo: Vec<String> = names.into_iter().filter(|n| !done.contains(n)).collect();
+    if todo.is_empty() {
+        return Ok(0);
+    }
+    // one directory pull (per-file pulls choke on non-ASCII names), then each
+    // picture is converted on this PC and pushed back as the cropped copy
+    let work = openg3_core::data_dir().join("sdcard_sync");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    adb.pull(DIR, &work)?;
+    let pulled = work.join("OpenG3");
+    adb.shell(&format!("mkdir -p {DIR}/{CACHE}"), 20)?;
+    let active = adb
+        .shell("cat /data/openg3/wallpaper 2>/dev/null", 10)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let mut made = 0;
+    let mut active_cropped = false;
+    for name in &todo {
+        let src = pulled.join(name);
+        let jpeg = match crate::wallpaper::convert(&src) {
+            Ok(j) => j,
+            Err(e) => {
+                log(format!("跳过 {name}：{e}"));
+                continue;
+            }
+        };
+        let tmp = work.join(format!("out_{name}"));
+        std::fs::write(&tmp, &jpeg).map_err(|e| e.to_string())?;
+        let dest = format!("{DIR}/{CACHE}/{name}");
+        let r = adb.push(&tmp, &dest);
+        let _ = std::fs::remove_file(&tmp);
+        match r {
+            Ok(()) => {
+                made += 1;
+                log(format!("已裁剪 {name}（1920×1080）"));
+                if active == format!("{DIR}/{name}") {
+                    active_cropped = true;
+                }
+            }
+            Err(e) => log(format!("{name}：{e}")),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&work);
+    // the picture in use has just been cropped: have the goggles draw it now,
+    // instead of waiting for the next time the wallpaper is loaded
+    if active_cropped {
+        let _ = adb.shell("printf w > /tmp/openg3_vst_cmd", 10);
+    }
+    Ok(made)
+}
+
+/// The pictures in the goggles' SD-card folder ("壁纸" list): their file names, in
+/// name order, with the JPEG of the cropped copy the sync keeps for each (None
+/// while one has not been cropped yet).
+pub fn read_sd_wallpapers(adb: &Adb) -> Vec<(String, Option<Vec<u8>>)> {
+    const DIR: &str = "/mnt/media_rw/sdcard0/OpenG3";
+    let Ok(list) = adb.shell(&format!("ls -1 {DIR} 2>/dev/null"), 20) else {
+        return Vec::new();
+    };
+    let names: Vec<String> = list
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|n| {
+            let l = n.to_ascii_lowercase();
+            n.len() < 120 && !n.starts_with('.') && (l.ends_with(".jpg") || l.ends_with(".jpeg"))
+        })
+        .collect();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let work = openg3_core::data_dir().join("sdcard_thumbs");
+    let _ = std::fs::remove_dir_all(&work);
+    let _ = std::fs::create_dir_all(&work);
+    // one directory pull of the cropped copies: per-file pulls of non-ASCII
+    // names are unreliable
+    let _ = adb.pull(&format!("{DIR}/.openG3"), &work);
+    let find = |name: &str| -> Option<Vec<u8>> {
+        [work.join(name), work.join(".openG3").join(name)]
+            .into_iter()
+            .find_map(|p| std::fs::read(p).ok())
+            .filter(|b| b.starts_with(&[0xFF, 0xD8]))
+    };
+    let out: Vec<(String, Option<Vec<u8>>)> = names.into_iter().map(|n| {
+        let jpeg = find(&n);
+        (n, jpeg)
+    }).collect();
+    let _ = std::fs::remove_dir_all(&work);
+    out
+}
+
+/// The SD-card picture the goggles are showing (its file name), empty if none.
+pub fn read_sd_selection(adb: &Adb) -> String {
+    let out = adb.shell("cat /data/openg3/wallpaper 2>/dev/null", 10).unwrap_or_default();
+    out.trim().rsplit('/').next().unwrap_or("").trim().to_string()
+}
+
+/// Show `path` (a picture on the goggles' SD card) as the wallpaper: the path
+/// the mods read, the flag that turns the custom background on, and the live
+/// reload the same way the goggles' own "壁纸" row does it.
+pub fn set_sd_wallpaper(adb: &Adb, path: &str, log: Log) -> Result<(), String> {
+    const DIR: &str = "/mnt/media_rw/sdcard0/OpenG3/";
+    if !path.starts_with(DIR) || path.contains('\'') || path.contains('\n') {
+        return Err(format!("不是卡上的图片：{path}"));
+    }
+    provision::ensure_permissive(adb, log)?;
+    adb.shell(&format!("mkdir -p /data/openg3"), 15)?;
+    let script = format!(
+        "printf '%s' '{path}' > /data/openg3/wallpaper; touch /data/local/tmp/openg3_background; printf w > /tmp/openg3_vst_cmd"
+    );
+    let out = adb.shell(&script, 15)?;
+    if out.contains("Permission denied") || out.contains("can't create") {
+        return Err(format!("眼镜拒绝了这次修改：{}", out.trim()));
+    }
+    Ok(())
+}
+
+/// Rename a card picture to `new_name` (same folder), its cropped copy along
+/// with it; if it is the wallpaper in use, the new path is written and the
+/// goggles are told to reload, so the background does not go dark.
+pub fn rename_sd_wallpaper(adb: &Adb, path: &str, new_name: &str, log: Log) -> Result<(), String> {
+    const DIR: &str = "/mnt/media_rw/sdcard0/OpenG3/";
+    const CACHE: &str = "/mnt/media_rw/sdcard0/OpenG3/.openG3/";
+    if !path.starts_with(DIR) {
+        return Err(format!("不是卡上的图片：{path}"));
+    }
+    let name = new_name.trim();
+    let bad = name.is_empty()
+        || name.starts_with('.')
+        || name.chars().count() > 80
+        || name.contains(|c: char| "/\\'\"\n\r\t".contains(c));
+    if bad {
+        return Err("文件名里不能有 / \\ ' \" 这些字符，也不能为空或以 . 开头".into());
+    }
+    let old = path.rsplit('/').next().unwrap_or_default().to_string();
+    // keep the picture's own extension when the user leaves it out
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    let final_name = match ext.as_deref() {
+        Some("jpg" | "jpeg") => name.to_string(),
+        _ => format!("{name}.jpg"),
+    };
+    if final_name == old {
+        return Ok(());
+    }
+    log(format!("{old} → {final_name}"));
+    provision::ensure_permissive(adb, log)?;
+    let script = format!(
+        "test -e '{DIR}{new}' && echo EXISTS; \
+         mv '{DIR}{old}' '{DIR}{new}'; \
+         [ -e '{CACHE}{old}' ] && mv '{CACHE}{old}' '{CACHE}{new}'; \
+         if [ \"$(cat /data/openg3/wallpaper 2>/dev/null)\" = '{DIR}{old}' ]; then \
+             printf '%s' '{DIR}{new}' > /data/openg3/wallpaper; printf w > /tmp/openg3_vst_cmd; \
+         fi; echo done",
+        new = final_name,
+        old = old,
+    );
+    let out = adb.shell(&script, 20)?;
+    if out.contains("EXISTS") {
+        return Err(format!("卡上已经有叫 {final_name} 的文件了"));
+    }
+    if out.contains("Permission denied") {
+        return Err(format!("眼镜拒绝了这次改名：{}", out.trim()));
+    }
+    Ok(())
+}
+
+/// Delete a card picture and its cropped copy; if it is the wallpaper in use the
+/// background goes back to DJI's own, live.
+pub fn delete_sd_wallpaper(adb: &Adb, path: &str, log: Log) -> Result<(), String> {
+    const DIR: &str = "/mnt/media_rw/sdcard0/OpenG3/";
+    const CACHE: &str = "/mnt/media_rw/sdcard0/OpenG3/.openG3/";
+    if !path.starts_with(DIR) {
+        return Err(format!("不是卡上的图片：{path}"));
+    }
+    let name = path.rsplit('/').next().unwrap_or_default().to_string();
+    if name.is_empty() || name.contains('\'') {
+        return Err("文件名不合法".into());
+    }
+    log(format!("删除 {name}"));
+    provision::ensure_permissive(adb, log)?;
+    let script = format!(
+        "if [ \"$(cat /data/openg3/wallpaper 2>/dev/null)\" = '{DIR}{name}' ]; then \
+             rm -f /data/openg3/wallpaper /data/local/tmp/openg3_background; printf w > /tmp/openg3_vst_cmd; \
+         fi; \
+         rm -f '{DIR}{name}' '{CACHE}{name}'; echo done",
+    );
+    let out = adb.shell(&script, 20)?;
+    if out.contains("Permission denied") {
+        return Err(format!("眼镜拒绝了这次删除：{}", out.trim()));
+    }
+    Ok(())
 }
 
 /// Both wallpapers' JPEGs read from the goggles (DJI's own, the custom one),
@@ -230,10 +465,10 @@ pub fn first_install_defaults(adb: &Adb, log: Log) -> Result<(), String> {
          touch {WALLPAPER_FLAG} && echo OK"
     );
     if adb.shell(&script, 15)?.contains("OK") {
-        log("Defaults set: menu + OSD on Theme 3, curved OSD strong, custom wallpaper on, Studio off.".into());
+        log("已设置默认值：菜单与 OSD 使用主题 3，曲面 OSD 强烈，自定义壁纸开启，Studio 关闭。".into());
         Ok(())
     } else {
-        Err("could not write the first-install defaults".into())
+        Err("无法写入首次安装的默认设置".into())
     }
 }
 
@@ -249,7 +484,7 @@ pub fn install_mods(adb: &Adb, log: Log) -> Result<(), String> {
     first_install_defaults(adb, log)?;
     // the launcher reads this; Rust stays the one source of the preload.
     adb.shell(&format!("printf '%s' '{MOD_PRELOAD}' > {PRELOAD_FILE}"), 15)?;
-    log("Interface mods installed. Start them with the launcher (preload:".into());
+    log("界面 mod 已安装。用启动器启动它们（预加载：".into());
     log(format!("{MOD_PRELOAD})."));
     Ok(())
 }
@@ -262,16 +497,16 @@ pub fn install_mods(adb: &Adb, log: Log) -> Result<(), String> {
 pub fn launch_mods(adb: &Adb, log: Log) -> Result<(), String> {
     provision::ensure_permissive(adb, log)?;
     adb.shell(&format!("rm -f {DISABLE_FLAG} {RESTART_FLAG}"), 15)?;
-    log("Starting the modded interface (the screen blinks while it restarts)…".into());
+    log("正在启动 mod 界面（重启过程中屏幕会闪一下）…".into());
     adb.shell(&format!("sh {INJECT}"), 20)?;
     for _ in 0..20 {
         std::thread::sleep(std::time::Duration::from_secs(1));
         if mods_up(adb) {
-            log("Modded interface up.".into());
+            log("mod 界面已启动。".into());
             return Ok(());
         }
     }
-    Err("the modded interface did not come up (the launcher may have fallen back to stock)".into())
+    Err("mod 界面没有启动（启动器可能已回退到原厂）".into())
 }
 
 /// True when a dji_glasses is running with the OpenG3 loader preloaded.
@@ -290,9 +525,9 @@ fn mods_up(adb: &Adb) -> bool {
 /// service. Never fails the caller.
 pub fn stop_mods(adb: &Adb, log: Log) {
     let _ = adb.shell(&format!("touch {DISABLE_FLAG}"), 15);
-    log("Stopping the modded interface…".into());
+    log("正在停止 mod 界面…".into());
     let _ = adb.shell("kill $(pidof dji_glasses) 2>/dev/null; sleep 2; start dji_glasses 2>/dev/null", 20);
-    log("Stock interface restored.".into());
+    log("已恢复原厂界面。".into());
 }
 
 // ── Boot persistence (the GPS-HAL DT_INIT hook) ──────────────────────────────
@@ -355,7 +590,7 @@ pub fn install_persist(adb: &Adb, log: Log, fresh: bool, progress: Progress) -> 
     let stage = openg3_core::data_dir().join("stage");
     std::fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
     let local = stage.join("gps.default.so");
-    log("Reading the device GPS library…".into());
+    log("正在读取设备上的 GPS 库…".into());
     adb.pull(provision::GPS_DEST, &local)?;
     steps.step();
     let orig = std::fs::read(&local).map_err(|e| e.to_string())?;
@@ -383,7 +618,7 @@ pub fn install_persist(adb: &Adb, log: Log, fresh: bool, progress: Progress) -> 
     }
     adb.shell(&format!("mount -o rw,remount /vendor && mkdir -p {VENDOR_DIR}"), 15)?;
     for f in mods {
-        log(format!("Installing {} (persistent)…", f.name));
+        log(format!("正在安装 {}（持久化）…", f.name));
         provision::push_verified(adb, f.name, f.data, &format!("{VENDOR_DIR}/{}", f.name), f.mode)?;
         steps.step();
     }
@@ -392,22 +627,22 @@ pub fn install_persist(adb: &Adb, log: Log, fresh: bool, progress: Progress) -> 
     adb.shell(&format!("printf '%s' '{PERSIST_PRELOAD}' > {VENDOR_DIR}/preload"), 15)?;
     steps.step();
     // the PC-window simulator receiver, where mod_control launches it from
-    log("Installing the simulator receiver…".into());
+    log("正在安装模拟器接收端…".into());
     adb.shell(&format!("mkdir -p {VENDOR_DIR}/apps/stream"), 15)?;
     provision::push_verified(adb, "sim_receiver", SIM_RECEIVER, SIM_RECEIVER_DEST, "755")?;
     steps.step();
 
     // 3. patch + install the GPS library (unless it is already ours).
     if already {
-        log("GPS library already OpenG3-patched; left as is.".into());
+        log("GPS 库已被 OpenG3 打过补丁；保持原样。".into());
         steps.step();
         steps.step();
     } else {
-        log("Patching the GPS library (DT_INIT boot hook)…".into());
+        log("正在给 GPS 库打补丁（DT_INIT 开机钩子）…".into());
         let patched = gpshook::patch(&orig)?;
         if provision::sha256_hex(&patched) != GPS_PATCHED_SHA {
             let _ = adb.shell("mount -o ro,remount /vendor", 15);
-            return Err("patched GPS hash unexpected; nothing was written to the device".into());
+            return Err("打过补丁的 GPS 哈希不符合预期；未向设备写入任何内容".into());
         }
         // back up the pristine original before replacing it.
         provision::push_verified(adb, "gps.default.original", &orig, GPS_BACKUP, "600")?;
@@ -425,7 +660,7 @@ pub fn install_persist(adb: &Adb, log: Log, fresh: bool, progress: Progress) -> 
     // 5. arm: clear the kill-switch and the cross-boot counter.
     adb.shell(&format!("rm -f {DISABLE_FLAG} {BOOTCOUNT}"), 15)?;
     steps.step();
-    log("Persistence installed. Reboot to bring the mods up at boot.".into());
+    log("持久化已安装。重启后 mod 会在开机时启动。".into());
     Ok(())
 }
 
@@ -434,7 +669,7 @@ pub fn install_persist(adb: &Adb, log: Log, fresh: bool, progress: Progress) -> 
 /// backup if the write did not land. Caller holds /vendor read-write.
 fn push_gps(adb: &Adb, patched: &[u8], log: Log) -> Result<(), String> {
     provision::push_verified(adb, "openg3_gps_patched", patched, GPS_TMP, "600")?;
-    log("Writing the patched GPS library in place…".into());
+    log("正在原地写入打过补丁的 GPS 库…".into());
     let out = adb.shell(
         &format!("cat {GPS_TMP} > {} && sync && sha256sum {}", provision::GPS_DEST, provision::GPS_DEST),
         30,
@@ -444,7 +679,7 @@ fn push_gps(adb: &Adb, patched: &[u8], log: Log) -> Result<(), String> {
         Ok(())
     } else {
         let _ = adb.shell(&format!("cat {GPS_BACKUP} > {} && sync", provision::GPS_DEST), 30);
-        Err("the patched GPS library was not verified on the device; restored the original".into())
+        Err("打过补丁的 GPS 库未能在设备上通过校验；已恢复原始文件".into())
     }
 }
 
@@ -467,12 +702,12 @@ fn restore_gps(adb: &Adb, log: Log) -> Result<(), String> {
     let _ = adb.shell("mount -o ro,remount /vendor", 15);
     let out = out?;
     if out.contains(GPS_PRISTINE_SHA) {
-        log("Stock GPS library restored.".into());
+        log("已恢复原厂 GPS 库。".into());
         Ok(())
     } else if out.contains("NOBACKUP") {
-        Err("no OpenG3 backup of the GPS library on the device — restore it with a DJI Assistant reflash".into())
+        Err("设备上没有 OpenG3 备份的 GPS 库——请用 DJI Assistant 重刷固件来恢复".into())
     } else {
-        Err("GPS library restore not verified — reflash the stock firmware with DJI Assistant".into())
+        Err("GPS 库恢复未通过校验——请用 DJI Assistant 重刷原厂固件".into())
     }
 }
 
@@ -482,7 +717,7 @@ fn restore_gps(adb: &Adb, log: Log) -> Result<(), String> {
 pub fn remove_persist(adb: &Adb, log: Log) {
     let _ = provision::ensure_permissive(adb, log);
     if let Err(e) = restore_gps(adb, log) {
-        log(format!("GPS: {e}"));
+        log(format!("GPS：{e}"));
     }
     let _ = adb.shell(
         &format!(
@@ -491,7 +726,7 @@ pub fn remove_persist(adb: &Adb, log: Log) {
         ),
         15,
     );
-    log("Persistence removed (kill-switch set; reboot for stock).".into());
+    log("持久化已移除（已设置 kill-switch；重启即回到原厂）。".into());
 }
 
 /// Reboot the goggles. `sys.powerctl` is refused from the shell domain, so it is
@@ -500,7 +735,7 @@ pub fn remove_persist(adb: &Adb, log: Log) {
 /// returns after the manual DUML/ADB re-enable.
 pub fn reboot(adb: &Adb, log: Log) -> Result<(), String> {
     let _ = provision::ensure_permissive(adb, log);
-    log("Rebooting the goggles (ADB will drop until you re-enable it)…".into());
+    log("正在重启眼镜（重启后 ADB 会断开，直到你重新启用）…".into());
     // the connection dies mid-command; background it and do not fail on the drop.
     let _ = adb.shell("runcon u:r:dji_services:s0 setprop sys.powerctl reboot </dev/null >/dev/null 2>&1 &", 10);
     Ok(())
@@ -514,11 +749,11 @@ pub fn wipe_and_reboot(adb: &Adb, log: Log) -> Result<(), String> {
     provision::ensure_permissive(adb, log)?;
     stop_mods(adb, log);
     restore_gps(adb, log)?;
-    log("Deleting every OpenG3 file from the goggles…".into());
+    log("正在删除眼镜上所有 OpenG3 文件…".into());
     device::wipe_traces(adb)?;
     // the goggles are stock now: no auto-flip to ADB when they come back.
     marker::set_persistent(false);
-    log("No OpenG3 file left on the goggles.".into());
+    log("眼镜上已不残留任何 OpenG3 文件。".into());
     reboot(adb, log)
 }
 
@@ -552,7 +787,7 @@ pub fn install_and_reboot(adb: &Adb, log: Log, fresh: bool, progress: Progress) 
 /// (the window that uses it is Windows-gated).
 #[cfg(feature = "media")]
 pub fn ensure_streamer(adb: &Adb) -> Result<(), String> {
-    let f = DEV_FILES.iter().find(|f| f.name == "g3stream").ok_or("g3stream not embedded")?;
+    let f = DEV_FILES.iter().find(|f| f.name == "g3stream").ok_or("未内嵌 g3stream")?;
     provision::push_verified(adb, f.name, f.data, f.dest, f.mode)
 }
 
@@ -569,7 +804,7 @@ pub fn start_capture(adb: &Adb, log: Log) -> Result<(), String> {
         capture::State::Running(_) => Ok(()),
         capture::State::Stock => match capture::script_start(adb)? {
             capture::State::Running(_) => Ok(()),
-            capture::State::Stock => Err("the tapped media server did not come up".into()),
+            capture::State::Stock => Err("被注入的媒体服务没有起来".into()),
         },
     }
 }
@@ -580,12 +815,12 @@ pub fn enable_studio(adb: &Adb, zones: &[[u16; 4]], log: Log) -> Result<(), Stri
     provision::ensure_permissive(adb, log)?;
     deploy_files(adb, DEV_FILES, log)?;
     capture::studio_files(adb, Some(zones))?;
-    log("Starting the studio capture…".into());
+    log("正在启动 Studio 采集…".into());
     match capture::script_start(adb)? {
         capture::State::Running(p) => {
-            log(format!("Studio capture running (media server {p})."));
+            log(format!("Studio 采集正在运行（媒体服务 {p}）。"));
             Ok(())
         }
-        capture::State::Stock => Err("the tapped media server did not come up".into()),
+        capture::State::Stock => Err("被注入的媒体服务没有起来".into()),
     }
 }

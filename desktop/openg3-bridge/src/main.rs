@@ -115,7 +115,7 @@ impl BridgeApp {
         let (adb, ctx) = (self.adb.clone(), ctx.clone());
         std::thread::spawn(move || {
             let r = capture::ensure_running(&adb, &|_| {});
-            // the goggles' Mods menu shows "Studio output" on
+            // the goggles' Mods menu shows "Studio 输出" on
             if r.is_ok() {
                 let _ = capture::set_studio_on(&adb, true);
             }
@@ -128,7 +128,7 @@ impl BridgeApp {
 
     /// Stop the studio output and, on a thread, the capture started here: DJI's
     /// own video server comes back (a few seconds, on the ground) and the
-    /// goggles' Mods menu shows "Studio output" off.
+    /// goggles' Mods menu shows "Studio 输出" off.
     fn begin_stop(&mut self, ctx: &egui::Context) {
         self.studio_ctl.stop();
         if !self.capture_ours || self.stopping.is_some() {
@@ -215,7 +215,7 @@ impl eframe::App for BridgeApp {
                     ui.add_space(40.0);
                     ui.vertical_centered(|ui| {
                         ui.spinner();
-                        ui.label("Stopping the capture on the goggles…");
+                        ui.label("正在停止眼镜上的采集…");
                     });
                 });
                 ctx.request_repaint_after(Duration::from_millis(200));
@@ -227,7 +227,7 @@ impl eframe::App for BridgeApp {
         if let Some(r) = self.switching.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.switching = None;
             self.switch_error = r.err().map(|e| {
-                if self.auto_switch.failed() { format!("{e} — trying again in a few seconds…") } else { e }
+                if self.auto_switch.failed() { format!("{e} —— 几秒后重试…") } else { e }
             });
         }
 
@@ -243,7 +243,7 @@ impl eframe::App for BridgeApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.add_space(2.0);
-                ui::header(ui, "Studio PC — status, OSD items & output");
+                ui::header(ui, "直播电脑 — 状态、OSD 元素与输出");
                 ui::status_ui(ui, &snap);
                 // not reachable yet: the cable, or the switch to ADB mode
                 if snap.usb == usb::Mode::Absent {
@@ -256,14 +256,14 @@ impl eframe::App for BridgeApp {
                     }
                 }
                 if let Some(e) = &self.switch_error {
-                    ui.colored_label(ERR, format!("ADB mode: {e}"));
+                    ui.colored_label(ERR, format!("ADB 模式：{e}"));
                 }
                 ui.add_space(12.0);
 
-                ui::card(ui, "Studio output", |ui| {
+                ui::card(ui, "Studio 输出", |ui| {
                     let busy = match (self.starting.is_some(), self.stopping.is_some()) {
-                        (true, _) => Some("Starting the capture…"),
-                        (_, true) => Some("Stopping the capture…"),
+                        (true, _) => Some("正在开始采集…"),
+                        (_, true) => Some("正在停止采集…"),
                         _ => None,
                     };
                     if let Some(what) = busy {
@@ -271,7 +271,7 @@ impl eframe::App for BridgeApp {
                             ui.spinner();
                             ui.label(what);
                         });
-                        ui::note(ui, "The goggles' video server restarts for a few seconds: on the ground only.");
+                        ui::note(ui, "眼镜的视频服务会重启几秒：只能在无人机处于地面时进行。");
                     } else {
                         let stats = self.studio_ctl.stats();
                         let running = stats.is_some();
@@ -296,21 +296,21 @@ impl eframe::App for BridgeApp {
                             ui.add_space(4.0);
                             ui::note(
                                 ui,
-                                "Starting restarts the goggles' video server briefly (on the ground). The mods must already be installed.",
+                                "启动会让眼镜的视频服务短暂重启（需在地面）。mod 必须已经安装好。",
                             );
                         }
                     }
                     if let Some(e) = &self.capture_error {
-                        ui.colored_label(ERR, format!("Capture: {e}"));
+                        ui.colored_label(ERR, format!("采集：{e}"));
                     }
                     if let Some(e) = &self.studio_ctl.error {
-                        ui.colored_label(ERR, format!("Studio: {e}"));
+                        ui.colored_label(ERR, format!("Studio：{e}"));
                     }
                 });
                 ui.add_space(10.0);
 
-                ui::card(ui, "OSD items", |ui| {
-                    ui::note(ui, "Picked zones of the goggles OSD that go to the :9101 layer.");
+                ui::card(ui, "OSD 元素", |ui| {
+                    ui::note(ui, "挑选眼镜 OSD 中要送到 :9101 图层的区域。");
                     ui.add_space(6.0);
                     if ui::studio_settings_ui(ui, &mut self.studio) {
                         self.studio.save();
