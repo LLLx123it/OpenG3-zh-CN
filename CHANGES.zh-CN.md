@@ -53,8 +53,8 @@
 ## 4. 其它
 
 - `README.zh-CN.md`：上游 README 的中文翻译。
-- `goggles/build/*.so`：Windows 上用 NDK r27c 交叉编译的产物（按上游 `.gitignore`
-  不纳入版本库，需要时用 `goggles/build.sh` 重新生成）。
+- `goggles/build/*.so`：Windows + NDK r27c 交叉编译的现成产物，已随仓库提供，
+  免去自行编译的工具链依赖；也可用 `goggles/build.sh` 从源码重新生成。
 
 ## 构建提示
 
